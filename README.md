@@ -157,3 +157,7 @@ pytest
 ```
 
 Tests for linters that are not installed are skipped. CI runs all of them.
+
+## License
+
+[MIT](LICENSE)
