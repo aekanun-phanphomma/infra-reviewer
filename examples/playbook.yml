@@ -1,0 +1,3 @@
+- hosts: web
+  tasks:
+    - shell: apt-get install nginx

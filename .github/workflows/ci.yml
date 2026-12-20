@@ -1,0 +1,45 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          bash scripts/install-tools.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          python -m pip install --quiet ".[dev]"
+      - name: Test, with every real tool required
+        run: pytest -v
+        env:
+          REQUIRE_TOOLS: "1"
+
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: bad
+        uses: ./
+        continue-on-error: true
+        if: github.event_name == 'push'
+        with:
+          path: examples
+          ai: "false"
+      - name: The broken examples must be blocked
+        if: github.event_name == 'push'
+        run: test "$OUTCOME" = failure && grep -q "## Blocking" "$RUNNER_TEMP/review.md" && ! grep -qE "## (Not checked|Checks that failed)" "$RUNNER_TEMP/review.md"
+        env:
+          OUTCOME: ${{ steps.bad.outcome }}

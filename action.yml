@@ -1,0 +1,88 @@
+name: Infra Reviewer
+description: Review infrastructure code with real linters and an LLM, and block unsafe changes
+inputs:
+  ai:
+    description: "true = the AI review is mandatory, false = linters only"
+    default: "true"
+  provider:
+    description: "Where the model runs: openai, azure or aws"
+    default: openai
+  model:
+    description: Model name. On Azure this is the deployment name and is required
+    default: ""
+  endpoint:
+    description: "Azure only: https://YOUR-RESOURCE.openai.azure.com"
+    default: ""
+  region:
+    description: "AWS only: Bedrock region. Not needed after aws-actions/configure-aws-credentials"
+    default: ""
+  api-key:
+    description: Required for openai. Leave empty on azure and aws to use the job's cloud identity
+    default: ""
+  path:
+    description: Folder to review
+    default: "."
+  fail-on:
+    description: "Lowest linter severity that blocks: low, medium, high or never"
+    default: medium
+  ai-fail-on:
+    description: "Lowest AI severity that blocks: low, medium, high or never"
+    default: high
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+    - name: Install
+      shell: bash
+      env:
+        PYTHONSAFEPATH: "1" # never import Python files from the reviewed repository
+      run: |
+        bash "$GITHUB_ACTION_PATH/scripts/install-tools.sh" "$RUNNER_TEMP/infra-reviewer/bin"
+        echo "$RUNNER_TEMP/infra-reviewer/bin" >> "$GITHUB_PATH"
+        python -m pip install --quiet "$GITHUB_ACTION_PATH[azure,aws]"
+    - name: Restore AI answers
+      if: inputs.ai == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/infra-reviewer/cache
+        key: infra-reviewer-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: infra-reviewer-
+    - name: Review
+      shell: bash
+      env:
+        PYTHONSAFEPATH: "1"
+        AI: ${{ inputs.ai }}
+        INFRA_REVIEWER_PROVIDER: ${{ inputs.provider }}
+        INFRA_REVIEWER_MODEL: ${{ inputs.model }}
+        INFRA_REVIEWER_ENDPOINT: ${{ inputs.endpoint }}
+        INFRA_REVIEWER_API_KEY: ${{ inputs.api-key }}
+        REGION: ${{ inputs.region }}
+        REVIEW_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        AI_FAIL_ON: ${{ inputs.ai-fail-on }}
+        BASE_REF: ${{ github.base_ref }}
+      run: |
+        args=(--require-tools --fail-on "$FAIL_ON" --ai-fail-on "$AI_FAIL_ON")
+        if [ -n "$REGION" ]; then export AWS_REGION="$REGION"; fi
+        if [ "$AI" != "false" ]; then
+          args+=(--ai --cache-dir "$RUNNER_TEMP/infra-reviewer/cache")
+        fi
+        if [ -n "$BASE_REF" ]; then
+          git fetch --quiet origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+          args+=(--changed-since "origin/$BASE_REF")
+        fi
+        code=0
+        infra-reviewer review "$REVIEW_PATH" "${args[@]}" --output "$RUNNER_TEMP/review.md" || code=$?
+        if [ -f "$RUNNER_TEMP/review.md" ]; then
+          cat "$RUNNER_TEMP/review.md" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit "$code"
+    - name: Save AI answers
+      if: always() && inputs.ai == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/infra-reviewer/cache
+        key: infra-reviewer-${{ github.run_id }}-${{ github.run_attempt }}

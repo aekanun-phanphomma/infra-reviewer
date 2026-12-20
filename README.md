@@ -1,0 +1,159 @@
+# Infra Reviewer
+
+A merge gate for infrastructure code. Real linters decide what is right or wrong,
+then an LLM adds the judgement calls a senior engineer would make: cost, blast radius,
+missing rollback. Think of it as a unit test for your Terraform, pipelines and manifests.
+
+| Files | Checked by | Also reviewed by AI |
+|---|---|---|
+| Terraform | Checkov | yes |
+| Dockerfile | hadolint, Checkov | yes |
+| Docker Compose | `docker compose config` | yes |
+| GitHub Actions | actionlint, Checkov | yes |
+| Azure Pipelines | Checkov | yes |
+| Ansible | ansible-lint, Checkov | yes |
+| Kubernetes | kubeconform, Checkov | yes |
+| Helm | `helm lint`, Checkov | yes |
+| Prometheus alerts | promtool | yes |
+
+Files are recognised by name and content. You do not have to move anything.
+
+## Use it in a pipeline
+
+The setup is the same for every provider: pick `provider`, pick `model`, give it an identity.
+
+**Azure OpenAI, no API key** (the identity needs the role *Cognitive Services OpenAI User*)
+
+```yaml
+name: Infra review
+on: pull_request
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: aekanun-phanphomma/infra-reviewer@main
+        with:
+          provider: azure
+          endpoint: https://YOUR-RESOURCE.openai.azure.com
+          model: YOUR-DEPLOYMENT
+```
+
+**Claude on Amazon Bedrock, no API key** (the role needs `bedrock-mantle:CreateInference`).
+Replace the last two steps with:
+
+```yaml
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - uses: aekanun-phanphomma/infra-reviewer@main
+        with:
+          provider: aws
+```
+
+**OpenAI, or any provider with a key.** `id-token: write` and the login step are not needed:
+
+```yaml
+      - uses: aekanun-phanphomma/infra-reviewer@main
+        with:
+          api-key: ${{ secrets.OPENAI_API_KEY }}
+```
+
+| `provider` | `model` | Login |
+|---|---|---|
+| `openai` (default) | default `gpt-6-luna` | `api-key` |
+| `azure` | deployment name, required | identity, or `api-key` |
+| `aws` | default `anthropic.claude-haiku-5-5`; for more depth `anthropic.claude-sonnet-5-5` | identity, or `api-key` and `region` |
+
+Enable the model in your own cloud account first; Bedrock grants access per model.
+
+To make the review mandatory, add the job as a required status check in your branch rules.
+Use a commit SHA instead of `@main` to pin the version.
+
+### What blocks a merge
+
+Linter findings from `medium` up and AI findings from `high` up. Change this with `fail-on` and
+`ai-fail-on` (`low`, `medium`, `high`, `never`). A good way to start is `ai-fail-on: never`:
+the team sees the AI comments for a while before they can block anyone.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Passed |
+| 1 | Blocking findings |
+| 2 | The review could not be completed, for example a failed login. Never counted as a pass |
+
+## Tune it for your team
+
+Add files to `.infra-reviewer/prompts/` in the reviewed folder:
+
+| File | Effect |
+|---|---|
+| `_context.md` | Added to every prompt. Describe your environment, budget and rules here |
+| `terraform.md`, `helm.md`, ... | Replaces the [built-in prompt](src/infra_reviewer/prompts) for that kind |
+| `_base.md` | Replaces the general instructions |
+
+The linters keep reading their own files, such as `.checkov.yaml`, `.ansible-lint` and `.hadolint.yaml`.
+
+A pull request can edit these files and so weaken its own review. Protect them, and the workflow,
+with `CODEOWNERS`.
+
+## Run it on your machine
+
+```bash
+pip install "infra-reviewer[azure,aws] @ git+https://github.com/aekanun-phanphomma/infra-reviewer"
+infra-reviewer review .        # linters only, nothing leaves your machine
+infra-reviewer review . --ai   # also asks the model
+infra-reviewer runbook alerts.yml --alert CheckoutErrorsHigh --depends-on payments
+```
+
+Set `INFRA_REVIEWER_PROVIDER`, `INFRA_REVIEWER_MODEL`, `INFRA_REVIEWER_ENDPOINT` and
+`INFRA_REVIEWER_API_KEY` the same way as the inputs above. Without a key, Azure uses `az login` or a
+managed identity (set `AZURE_CLIENT_ID` for a user-assigned one) and AWS uses its normal credential
+chain with `AWS_REGION`. Linters you have not installed are listed as "Not checked";
+`--require-tools` turns that into a failure.
+
+## Security
+
+- Prefer the cloud identity over an API key: it is short-lived and there is nothing to leak.
+  Limit the trust policy to your repository, and the role to calling the model.
+- Trigger it with `pull_request`, never `pull_request_target`. Linters read config files from the
+  reviewed code, and that trigger would hand your secrets to pull requests from strangers.
+- Linters run without your API key or cloud variables, and Python files in the reviewed repository
+  are not imported by this tool.
+- The actions and linter images used here are pinned by hash.
+- A file can contain text that tries to talk the AI into approving it. The prompt tells the model to
+  ignore that, but it is not a guarantee. The linters cannot be talked out of a finding.
+
+## How AI mistakes are contained
+
+- Each AI finding must quote a line that really exists in the file. Otherwise it is dropped.
+- An answer that cannot be read fails the review. It does not pass it.
+- Answers are cached, so an unchanged file with unchanged prompts costs no tokens.
+
+## Limits
+
+- The AI can still be wrong or miss things. It supports human review and does not replace it.
+- With AI on, file contents go to the provider you choose. Passwords and keys are redacted first, on a best-effort basis.
+- It comments on cost choices but does not calculate prices.
+- Pull requests from forks get no secrets or cloud identity, so the AI review fails there.
+- The Action needs a Linux runner with Docker and Helm, such as `ubuntu-latest`.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+Tests for linters that are not installed are skipped. CI runs all of them.

@@ -1,0 +1,8 @@
+groups:
+  - name: checkout
+    rules:
+      - alert: CheckoutErrorsHigh
+        expr: sum(rate(http_requests_total{service="checkout",code=~"5.."}[5m]) > 1
+        for: 5m
+        annotations:
+          summary: Checkout is returning 5xx errors

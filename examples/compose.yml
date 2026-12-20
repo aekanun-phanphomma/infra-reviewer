@@ -1,0 +1,4 @@
+services:
+  web:
+    image: nginx:1.29
+    depends_on: [db]
