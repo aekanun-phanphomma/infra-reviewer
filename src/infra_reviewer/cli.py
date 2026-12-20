@@ -8,7 +8,7 @@ from .ai import run_ai
 from .classify import classify, find_files
 from .models import SEVERITIES, Finding, Review
 from .providers import connect
-from .report import to_markdown
+from .report import describe_usage, to_markdown
 from .runbook import write_runbook
 from .tools import run_tools
 
@@ -18,6 +18,19 @@ LEVELS = (*SEVERITIES, "never")
 def blocks(finding: Finding, tools_level: str, ai_level: str) -> bool:
     level = ai_level if finding.source == "ai" else tools_level
     return level != "never" and SEVERITIES.index(finding.severity) >= SEVERITIES.index(level)
+
+
+def price(text: str) -> tuple[float, float]:
+    into, out = map(float, text.split("/"))
+    if not (0 <= into < float("inf") and 0 <= out < float("inf")):
+        raise ValueError
+    return into, out
+
+
+def token_budget(text: str) -> int:
+    if int(text) < 0:
+        raise ValueError
+    return int(text)
 
 
 def review_command(args) -> int:
@@ -34,9 +47,10 @@ def review_command(args) -> int:
                 file.relative_to(root).as_posix(), 1, "high", "yaml", "Not valid YAML"))
     run_tools(review, root)
     if model:
-        run_ai(review, root, model, args.cache_dir)
+        run_ai(review, root, model, args.max_tokens, args.cache_dir)
     blocking = [f for f in review.findings if blocks(f, args.fail_on, args.ai_fail_on)]
-    report = to_markdown(review, blocking, args.ai)
+    usage = describe_usage(model, review.reused, args.max_tokens, args.price) if model else []
+    report = to_markdown(review, blocking, usage)
     print(report)
     if args.output:
         args.output.write_text(report, encoding="utf-8")
@@ -64,6 +78,10 @@ def main(argv: list[str] | None = None) -> int:
     review.add_argument("--fail-on", choices=LEVELS, default="medium", help="level that blocks, for tools")
     review.add_argument("--ai-fail-on", choices=LEVELS, default="high", help="level that blocks, for AI")
     review.add_argument("--require-tools", action="store_true", help="fail if a needed tool is missing")
+    review.add_argument("--max-tokens", type=token_budget, default=500_000, metavar="N",
+                        help="AI token budget for one run, 0 for no limit (default: %(default)s)")
+    review.add_argument("--price", type=price, metavar="IN/OUT",
+                        help="USD per million tokens, such as 0.10/0.50, to show the cost")
     review.add_argument("--cache-dir", type=Path, help="reuse AI answers for files that did not change")
     review.add_argument("--output", type=Path, help="also write the report to this file")
     review.set_defaults(run=review_command)

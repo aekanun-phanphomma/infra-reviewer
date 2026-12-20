@@ -15,26 +15,41 @@ class ProviderError(Exception):
 
 
 @dataclass(frozen=True)
+class Answer:
+    text: str
+    input_tokens: int
+    output_tokens: int
+    stopped: str | None = None  # why the answer is not complete
+
+
+@dataclass
 class Model:
     id: str  # provider, endpoint and model name: part of the cache key
-    send: Callable[[str, str], str]
+    send: Callable[[str, str], Answer]
+    input_tokens: int = 0
+    output_tokens: int = 0
 
     def ask(self, system: str, user: str) -> str:
         try:
-            return self.send(system, user)
-        except ProviderError:
-            raise
+            answer = self.send(system, user)
         except Exception as error:  # each SDK and login library has its own errors
             raise ProviderError(f"{type(error).__name__}: {error}") from error
+        self.input_tokens += answer.input_tokens  # an answer we cannot use is still billed
+        self.output_tokens += answer.output_tokens
+        if answer.stopped:
+            raise ProviderError(f"the model stopped early: {answer.stopped}")
+        return answer.text
 
 
-def _openai_style(client, model: str) -> Callable[[str, str], str]:
-    def send(system: str, user: str) -> str:
+def _openai_style(client, model: str) -> Callable[[str, str], Answer]:
+    def send(system: str, user: str) -> Answer:
         response = client.chat.completions.create(
             model=model,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
         )
-        return response.choices[0].message.content or ""
+        choice, usage = response.choices[0], response.usage
+        return Answer(choice.message.content or "", usage.prompt_tokens, usage.completion_tokens,
+                      None if choice.finish_reason == "stop" else choice.finish_reason)
     return send
 
 
@@ -70,14 +85,14 @@ def _aws(model: str | None, key: str | None) -> Model:
     model = model or "anthropic.claude-haiku-5-5"
     client = AnthropicBedrockMantle(api_key=key, timeout=TIMEOUT)  # region: AWS_REGION
 
-    def send(system: str, user: str) -> str:
+    def send(system: str, user: str) -> Answer:
         response = client.messages.create(
             model=model, max_tokens=16_000, system=system,
             messages=[{"role": "user", "content": user}],
         )
-        if response.stop_reason != "end_turn":
-            raise ProviderError(f"the model stopped early: {response.stop_reason}")
-        return "".join(block.text for block in response.content if block.type == "text")
+        text = "".join(block.text for block in response.content if block.type == "text")
+        return Answer(text, response.usage.input_tokens, response.usage.output_tokens,
+                      None if response.stop_reason == "end_turn" else response.stop_reason)
     return Model(f"aws/{client.aws_region}/{model}", send)
 
 

@@ -19,6 +19,12 @@ inputs:
   api-key:
     description: Required for openai. Leave empty on azure and aws to use the job's cloud identity
     default: ""
+  max-tokens:
+    description: AI token budget for one run, 0 for no limit. Files left over fail the review
+    default: "500000"
+  price:
+    description: "USD per million tokens as input/output, such as 0.10/0.50, to show the cost"
+    default: ""
   path:
     description: Folder to review
     default: "."
@@ -58,6 +64,8 @@ runs:
         INFRA_REVIEWER_MODEL: ${{ inputs.model }}
         INFRA_REVIEWER_ENDPOINT: ${{ inputs.endpoint }}
         INFRA_REVIEWER_API_KEY: ${{ inputs.api-key }}
+        MAX_TOKENS: ${{ inputs.max-tokens }}
+        PRICE: ${{ inputs.price }}
         REGION: ${{ inputs.region }}
         REVIEW_PATH: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
@@ -67,7 +75,8 @@ runs:
         args=(--require-tools --fail-on "$FAIL_ON" --ai-fail-on "$AI_FAIL_ON")
         if [ -n "$REGION" ]; then export AWS_REGION="$REGION"; fi
         if [ "$AI" != "false" ]; then
-          args+=(--ai --cache-dir "$RUNNER_TEMP/infra-reviewer/cache")
+          args+=(--ai --max-tokens "$MAX_TOKENS" --cache-dir "$RUNNER_TEMP/infra-reviewer/cache")
+          if [ -n "$PRICE" ]; then args+=(--price "$PRICE"); fi
         fi
         if [ -n "$BASE_REF" ]; then
           git fetch --quiet origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"

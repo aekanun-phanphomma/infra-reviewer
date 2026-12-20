@@ -85,7 +85,8 @@ def _cache_file(folder: Path, model: Model, system: str, user: str) -> Path:
     return folder / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
 
 
-def run_ai(review: Review, root: Path, model: Model, cache: Path | None = None) -> None:
+def run_ai(review: Review, root: Path, model: Model, budget: int, cache: Path | None = None) -> None:
+    """Review each file. Stop asking once `budget` tokens would be passed (0 = no limit)."""
     for path, kind in review.files.items():
         if kind == "broken-yaml":
             continue
@@ -97,11 +98,17 @@ def run_ai(review: Review, root: Path, model: Model, cache: Path | None = None) 
         numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(text.splitlines(), 1))
         system, user = build_system_prompt(kind, root), f"File: {name}\n\n{numbered}"
         saved = _cache_file(cache, model, system, user) if cache else None
+        hit = saved and saved.is_file()
+        needed = model.input_tokens + model.output_tokens + len(system + user) // 4  # ~4 chars a token
+        if budget and not hit and needed > budget:
+            review.errors.append(f"ai: {name}: not reviewed, the budget of {budget:,} tokens is used up")
+            continue
         try:
-            hit = saved and saved.is_file()
             answer = saved.read_text(encoding="utf-8") if hit else model.ask(system, user)
             findings, dropped = parse_findings(answer, name, text)
-            if saved and not hit:
+            if hit:
+                review.reused += 1
+            elif saved:
                 cache.mkdir(parents=True, exist_ok=True)
                 saved.write_text(answer, encoding="utf-8")
         except ProviderError as error:

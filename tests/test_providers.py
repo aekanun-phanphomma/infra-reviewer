@@ -45,14 +45,14 @@ def server():
     httpd.shutdown()
 
 
-OPENAI_REPLY = {"id": "1", "object": "chat.completion", "created": 1, "model": "m", "choices": [
+OPENAI_REPLY = {"usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}, "id": "1", "object": "chat.completion", "created": 1, "model": "m", "choices": [
     {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "hi"}}]}
 
 
 def claude_reply(stop_reason="end_turn"):
     return {"id": "1", "type": "message", "role": "assistant", "model": "m",
             "content": [{"type": "text", "text": "hi"}], "stop_reason": stop_reason,
-            "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
+            "stop_sequence": None, "usage": {"input_tokens": 7, "output_tokens": 3}}
 
 
 def test_azure_with_identity(monkeypatch, server):
@@ -70,7 +70,9 @@ def test_azure_with_identity(monkeypatch, server):
 def test_azure_with_key(monkeypatch, server):
     setup(monkeypatch, PROVIDER="azure", ENDPOINT=server.url, MODEL="d", API_KEY="k")
     server.reply = OPENAI_REPLY
-    assert connect().ask("s", "u") == "hi"
+    model = connect()
+    assert model.ask("s", "u") == "hi"
+    assert (model.input_tokens, model.output_tokens) == (7, 3)
     assert server.seen[1]["Authorization"] == "Bearer k"
 
 
@@ -96,7 +98,9 @@ def test_aws_with_key_and_a_cut_off_answer(monkeypatch, server):
     setup(monkeypatch, PROVIDER="aws", API_KEY="k")
     server.reply = claude_reply("max_tokens")
     with pytest.raises(ProviderError, match="max_tokens"):
-        connect().ask("s", "u")
+        model = connect()
+        model.ask("s", "u")
+    assert (model.input_tokens, model.output_tokens) == (7, 3)
     assert server.seen[1]["Authorization"] == "Bearer k"
 
 

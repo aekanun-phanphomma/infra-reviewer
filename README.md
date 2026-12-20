@@ -93,6 +93,19 @@ the team sees the AI comments for a while before they can block anyone.
 | 1 | Blocking findings |
 | 2 | The review could not be completed, for example a failed login. Never counted as a pass |
 
+### What it costs
+
+Every report ends with the tokens used. Set `price` to your provider's current rate to see the cost too:
+
+```yaml
+          max-tokens: "200000"
+          price: 0.10/0.50   # USD per million tokens, input/output
+```
+
+`max-tokens` is the budget for one run (default 500,000; `0` for no limit). When it would be passed,
+no more files are sent, and the review fails and lists the files it skipped. Input is
+estimated before sending, so a run can end slightly over. Unchanged files come from the cache and cost nothing.
+
 ## Tune it for your team
 
 Add files to `.infra-reviewer/prompts/` in the reviewed folder:
@@ -145,7 +158,7 @@ chain with `AWS_REGION`. Linters you have not installed are listed as "Not check
 
 - The AI can still be wrong or miss things. It supports human review and does not replace it.
 - With AI on, file contents go to the provider you choose. Passwords and keys are redacted first, on a best-effort basis.
-- It comments on cost choices but does not calculate prices.
+- It comments on infrastructure cost choices but does not calculate cloud prices.
 - Pull requests from forks get no secrets or cloud identity, so the AI review fails there.
 - The Action needs a Linux runner with Docker and Helm, such as `ubuntu-latest`.
 

@@ -8,7 +8,7 @@ import pytest
 from infra_reviewer import ai, cli, tools
 from infra_reviewer.classify import classify, find_files
 from infra_reviewer.models import Finding, Review
-from infra_reviewer.providers import Model
+from infra_reviewer.providers import Answer, Model
 from infra_reviewer.report import to_markdown
 from infra_reviewer.runbook import write_runbook
 
@@ -130,7 +130,7 @@ def project(tmp_path, monkeypatch):
 
 
 def use_model(monkeypatch, send, name="fake"):
-    monkeypatch.setattr(cli, "connect", lambda: Model(name, send))
+    monkeypatch.setattr(cli, "connect", lambda: Model(name, lambda *a: Answer(send(*a), 1000, 100)))
 
 
 @pytest.mark.parametrize("reply, flags, code", [
@@ -168,6 +168,33 @@ def test_cache_is_used_until_something_changes(project, tmp_path, monkeypatch):
     use_model(monkeypatch, send, "other")
     cli.main(command)
     assert len(calls) == 3
+
+
+def test_budget_stops_the_run_and_is_not_a_pass(project, tmp_path, monkeypatch, capsys):
+    (project / "other.tf").write_text("b: 2\n")
+    calls = []
+    use_model(monkeypatch, lambda *a: calls.append(a) or '{"findings": []}')
+    command = ["review", str(project), "--ai", "--cache-dir", str(tmp_path / "cache"), "--max-tokens"]
+    assert cli.main([*command, "1500"]) == 2
+    assert len(calls) == 1
+    assert "other.tf: not reviewed, the budget of 1,500 tokens" in capsys.readouterr().out
+    assert cli.main([*command, "0"]) == 0  # the first file is free now
+    assert len(calls) == 2
+
+
+def test_report_ends_with_tokens_and_cost(project, monkeypatch, capsys):
+    use_model(monkeypatch, lambda *a: '{"findings": []}')
+    assert cli.main(["review", str(project), "--ai", "--price", "2/10"]) == 0
+    out = capsys.readouterr().out
+    assert "Tokens: 1,000 in, 100 out (budget 500,000)" in out
+    assert "Estimated cost: $0.0030" in out  # 1000 x $2 + 100 x $10, per million
+
+
+@pytest.mark.parametrize("flag, value", [("--price", "cheap"), ("--price", "nan/1"), ("--max-tokens", "-1")])
+def test_bad_budget_settings_are_refused(flag, value):
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["review", flag, value])
+    assert stop.value.code == 2
 
 
 def test_bad_answers_are_not_cached(project, tmp_path, monkeypatch):
@@ -208,12 +235,12 @@ def test_planted_python_files_are_not_imported(tmp_path, monkeypatch):
 def test_report_separates_blocking_findings():
     bad = Finding("a.tf", 1, "high", "checkov", "open <b>")
     idea = Finding("a.tf", 2, "low", "ai", "idea", "x = 1", "do y")
-    text = to_markdown(Review(findings=[idea, bad]), [bad], True)
+    text = to_markdown(Review(findings=[idea, bad]), [bad], [])
     assert text.index("## Blocking") < text.index("open &lt;b>") < text.index("## Suggestions")
 
 
 def test_runbook_facts_come_from_the_rule(tmp_path):
-    model = Model("fake", lambda system, user: "## Impact")
+    model = Model("fake", lambda system, user: Answer("## Impact", 1, 1))
     text = write_runbook(EXAMPLES / "alerts.yml", "CheckoutErrorsHigh", ["payments"], tmp_path, model)
     assert "## Problem\n\nCheckout is returning 5xx errors" in text
     assert "payments" in text
