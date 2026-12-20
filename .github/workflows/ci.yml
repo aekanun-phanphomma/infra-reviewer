@@ -27,6 +27,9 @@ jobs:
   action:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,7 +37,6 @@ jobs:
       - id: bad
         uses: ./
         continue-on-error: true
-        if: github.event_name == 'push'
         with:
           path: examples
           ai: "false"

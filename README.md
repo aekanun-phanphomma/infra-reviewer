@@ -27,7 +27,7 @@ flowchart TD
     linters --> ai["AI review: secrets redacted first,<br/>findings without a real line dropped"]
     prompts["Prompts in .md files,<br/>tunable by your team"] --> ai
     ai <--> model["OpenAI, Azure OpenAI<br/>or Claude on Amazon Bedrock"]
-    ai --> report["Report and decision"]
+    ai --> report["Decision, and a comment<br/>on the pull request"]
     report --> pass["0: passed"]
     report --> block["1: blocked"]
     report --> incomplete["2: not completed,<br/>never counted as a pass"]
@@ -45,6 +45,7 @@ on: pull_request
 permissions:
   contents: read
   id-token: write
+  pull-requests: write # for the comment with the result
 jobs:
   review:
     runs-on: ubuntu-latest
@@ -95,6 +96,13 @@ Enable the model in your own cloud account first; Bedrock grants access per mode
 
 To make the review mandatory, add the job as a required status check in your branch rules.
 Use a commit SHA instead of `@main` to pin the version.
+
+### The result on your pull request
+
+The report appears as one comment on the pull request, updated on every push, so a developer sees
+what to fix without opening the logs. It is also in the job summary. The comment needs
+`pull-requests: write`; without it, as on pull requests from forks, the job logs a warning and the
+check still passes or blocks as usual. Turn the comment off with `comment: "false"`.
 
 ### What blocks a merge
 
@@ -159,6 +167,8 @@ chain with `AWS_REGION`. Linters you have not installed are listed as "Not check
   reviewed code, and that trigger would hand your secrets to pull requests from strangers.
 - Linters run without your API key or cloud variables, and Python files in the reviewed repository
   are not imported by this tool.
+- The GitHub token is only given to the step that writes the comment, after the linters have finished.
+  Mentions, links and HTML from the reviewed code are disabled in the report.
 - The actions and linter images used here are pinned by hash.
 - A file can contain text that tries to talk the AI into approving it. The prompt tells the model to
   ignore that, but it is not a guarantee. The linters cannot be talked out of a finding.
