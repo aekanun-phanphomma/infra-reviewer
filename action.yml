@@ -34,6 +34,9 @@ inputs:
   ai-fail-on:
     description: "Lowest AI severity that blocks: low, medium, high or never"
     default: high
+  comment:
+    description: "true = show the report as a comment on the pull request. Needs pull-requests: write"
+    default: "true"
 runs:
   using: composite
   steps:
@@ -56,6 +59,7 @@ runs:
         key: infra-reviewer-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: infra-reviewer-
     - name: Review
+      id: review
       shell: bash
       env:
         PYTHONSAFEPATH: "1"
@@ -82,12 +86,25 @@ runs:
           git fetch --quiet origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
           args+=(--changed-since "origin/$BASE_REF")
         fi
+        rm -f "$RUNNER_TEMP/review.md"
         code=0
         infra-reviewer review "$REVIEW_PATH" "${args[@]}" --output "$RUNNER_TEMP/review.md" || code=$?
         if [ -f "$RUNNER_TEMP/review.md" ]; then
           cat "$RUNNER_TEMP/review.md" >> "$GITHUB_STEP_SUMMARY"
         fi
+        echo "code=$code" >> "$GITHUB_OUTPUT"
         exit "$code"
+    - name: Comment on the pull request
+      if: ${{ !cancelled() && inputs.comment == 'true' && github.event.pull_request.number }}
+      shell: bash
+      env:
+        PYTHONSAFEPATH: "1"
+        GITHUB_TOKEN: ${{ github.token }}
+        EXIT_CODE: ${{ steps.review.outputs.code }}
+        REVIEW_PATH: ${{ inputs.path }}
+        COMMIT: ${{ github.event.pull_request.head.sha }}
+        PULL_NUMBER: ${{ github.event.pull_request.number }}
+      run: REPORT="$RUNNER_TEMP/review.md" python -m infra_reviewer.comment
     - name: Save AI answers
       if: always() && inputs.ai == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

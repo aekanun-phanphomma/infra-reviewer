@@ -3,8 +3,9 @@ from .providers import Model
 
 
 def _inline(text: str) -> str:
-    """One line, with no raw HTML or @mentions when shown on GitHub."""
-    return " ".join(text.split()).replace("<", "&lt;").replace("@", "@\u200b")
+    """One line, with no raw HTML, links, images or @mentions when shown on GitHub."""
+    text = " ".join(text.split()).replace("<", "&lt;").replace("@", "@\u200b")
+    return text.replace("](", "]\u200b(")
 
 
 def describe_usage(
@@ -38,7 +39,8 @@ def to_markdown(review: Review, blocking: list[Finding], ai_usage: list[str]) ->
         if group:
             out += ["", f"## {title}", ""]
         for f in group:
-            out.append(f"- **{f.severity}** `{f.file}:{f.line}` [{f.source}] {_inline(f.problem)}")
+            file = _inline(f.file).replace("`", "'")
+            out.append(f"- **{f.severity}** `{file}:{f.line}` [{f.source}] {_inline(f.problem)}")
             if f.evidence:
                 out.append(f"  - Line: `` {f.evidence.replace('``', '')} ``")
             if f.fix:
