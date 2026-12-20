@@ -18,6 +18,21 @@ missing rollback. Think of it as a unit test for your Terraform, pipelines and m
 
 Files are recognised by name and content. You do not have to move anything.
 
+## How it works
+
+```mermaid
+flowchart TD
+    files["Files changed in the pull request"] --> classify["Recognise each file"]
+    classify --> linters["Run the linters for that kind"]
+    linters --> ai["AI review: secrets redacted first,<br/>findings without a real line dropped"]
+    prompts["Prompts in .md files,<br/>tunable by your team"] --> ai
+    ai <--> model["OpenAI, Azure OpenAI<br/>or Claude on Amazon Bedrock"]
+    ai --> report["Report and decision"]
+    report --> pass["0: passed"]
+    report --> block["1: blocked"]
+    report --> incomplete["2: not completed,<br/>never counted as a pass"]
+```
+
 ## Use it in a pipeline
 
 The setup is the same for every provider: pick `provider`, pick `model`, give it an identity.
