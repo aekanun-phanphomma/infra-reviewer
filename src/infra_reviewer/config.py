@@ -1,0 +1,69 @@
+"""Team settings in .infra-reviewer/config.yaml. A wrong setting stops the review."""
+import fnmatch
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+from .models import SEVERITIES
+
+FILE = Path(".infra-reviewer/config.yaml")
+LEVELS = (*SEVERITIES, "never")
+GATE_KEYS = {"fail_on", "ai_fail_on", "max_changes"}
+
+
+@dataclass
+class Config:
+    environments: dict[str, list[str]] = field(default_factory=dict)  # name -> path globs
+    gate: dict[str, dict] = field(default_factory=dict)  # environment -> overrides
+    stateful_types: list[str] = field(default_factory=list)  # extra regexes for plan.py
+
+    def environment(self, path: str) -> str:
+        """The first environment whose glob matches, or "" for none."""
+        for name, globs in self.environments.items():
+            if any(fnmatch.fnmatchcase(path, g) for g in globs):
+                return name
+        return ""
+
+
+def _fail(message: str):
+    raise ValueError(f"{FILE}: {message}")
+
+
+def load_config(root: Path) -> Config:
+    path = root / FILE
+    if not path.is_file():
+        return Config()
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        _fail("must be a mapping")
+    unknown = set(data) - {"environments", "gate", "stateful_types"}
+    if unknown:
+        _fail(f"unknown setting {', '.join(sorted(unknown))}")
+    envs = data.get("environments") or {}
+    if not isinstance(envs, dict) or not all(
+            isinstance(g, list) and all(isinstance(x, str) for x in g) for g in envs.values()):
+        _fail("environments must map each name to a list of path globs")
+    gate = data.get("gate") or {}
+    if not isinstance(gate, dict):
+        _fail("gate must map environment names to settings")
+    for env, rules in gate.items():
+        if env not in envs:
+            _fail(f"gate.{env} names no environment in environments")
+        if not isinstance(rules, dict) or set(rules) - GATE_KEYS:
+            _fail(f"gate.{env} may only set {', '.join(sorted(GATE_KEYS))}")
+        for key in ("fail_on", "ai_fail_on"):
+            if key in rules and rules[key] not in LEVELS:
+                _fail(f"gate.{env}.{key} must be one of {', '.join(LEVELS)}")
+        if "max_changes" in rules and not (isinstance(rules["max_changes"], int) and rules["max_changes"] >= 0):
+            _fail(f"gate.{env}.max_changes must be a whole number")
+    types = data.get("stateful_types") or []
+    if not isinstance(types, list) or not all(isinstance(t, str) for t in types):
+        _fail("stateful_types must be a list of regular expressions")
+    for pattern in types:
+        try:
+            re.compile(pattern)
+        except re.error as error:
+            _fail(f"stateful_types: {pattern!r}: {error}")
+    return Config({str(k): v for k, v in envs.items()}, gate, types)

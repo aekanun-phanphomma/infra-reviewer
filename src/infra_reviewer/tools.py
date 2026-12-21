@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -73,6 +74,7 @@ def checkov(files: dict[Path, str], root: Path) -> list[Finding]:
                 severity="medium",  # open-source Checkov reports no severity
                 source="checkov",
                 problem=f"{check['check_name']} ({check['check_id']})",
+                rule=check["check_id"],
             ))
     return findings
 
@@ -88,7 +90,7 @@ def ansible_lint(files: dict[Path, str], root: Path) -> list[Finding]:
         findings.append(Finding(
             _rel(where["path"], root), begin["line"] if isinstance(begin, dict) else begin,
             levels.get(item.get("severity"), "low"), "ansible-lint",
-            f"{item['description']} ({item['check_name']})"))
+            f"{item['description']} ({item['check_name']})", rule=item["check_name"]))
     return findings
 
 
@@ -96,7 +98,7 @@ def actionlint(files: dict[Path, str], root: Path) -> list[Finding]:
     data = _json(_run(["actionlint", "-format", "{{json .}}", *map(str, files)], root))
     return [
         Finding(_rel(i["filepath"], root), i["line"], "high", "actionlint",
-                f"{i['message']} ({i['kind']})")
+                f"{i['message']} ({i['kind']})", rule=i["kind"])
         for i in data or []
     ]
 
@@ -106,7 +108,7 @@ def hadolint(files: dict[Path, str], root: Path) -> list[Finding]:
     data = _json(_run(["hadolint", "-f", "json", *map(str, files)], root))
     return [
         Finding(_rel(i["file"], root), i["line"], levels.get(i["level"], "low"), "hadolint",
-                f"{i['message']} ({i['code']})")
+                f"{i['message']} ({i['code']})", rule=i["code"])
         for i in data
     ]
 
@@ -156,7 +158,28 @@ def helm(files: dict[Path, str], root: Path) -> list[Finding]:
     return findings
 
 
-TOOLS: dict[str, tuple[Callable, set[str] | None]] = {
+def gitleaks(files: dict[Path, str], root: Path) -> list[Finding]:
+    """A committed secret always blocks. The secret itself never reaches the report."""
+    findings = []
+    with tempfile.TemporaryDirectory() as folder:
+        report = Path(folder) / "gitleaks.json"
+        for file in files:
+            report.unlink(missing_ok=True)
+            _run(["gitleaks", "dir", "--no-banner", "--no-color", "--redact", "--exit-code", "0",
+                  "--report-format", "json", "--report-path", str(report), str(file)], root, (0,))
+            data = json.loads(report.read_text(encoding="utf-8") or "[]") if report.exists() else []
+            findings += [
+                Finding(_rel(str(file), root), max(1, i.get("StartLine") or 1), "critical", "gitleaks",
+                        f"Secret in the code: {i.get('Description') or i['RuleID']} ({i['RuleID']})",
+                        fix="Remove it, rotate the secret, and load it from a secret store",
+                        rule=i["RuleID"])
+                for i in data
+            ]
+    return findings
+
+
+ALL = "all"  # every file found, even of no known kind
+TOOLS: dict[str, tuple[Callable, set[str] | str | None]] = {
     "checkov": (checkov, None),  # None: every file, because it also looks for secrets
     "ansible-lint": (ansible_lint, {"ansible"}),
     "actionlint": (actionlint, {"github-actions"}),
@@ -165,6 +188,7 @@ TOOLS: dict[str, tuple[Callable, set[str] | None]] = {
     "docker": (docker, {"compose"}),
     "promtool": (promtool, {"prometheus"}),
     "helm": (helm, {"helm"}),
+    "gitleaks": (gitleaks, ALL),
 }
 
 
@@ -177,8 +201,11 @@ def _command(tool: str) -> list[str] | None:
 
 def run_tools(review: Review, root: Path) -> None:
     for name, (check, kinds) in TOOLS.items():
-        files = {f: k for f, k in review.files.items()
-                 if k != "broken-yaml" and (kinds is None or k in kinds)}
+        if kinds == ALL:
+            files = {**review.files, **{f: "other" for f in review.others}}
+        else:
+            files = {f: k for f, k in review.files.items()
+                     if k != "broken-yaml" and (kinds is None or k in kinds)}
         if not files:
             continue
         if not _command(name):

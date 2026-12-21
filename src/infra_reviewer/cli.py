@@ -1,23 +1,45 @@
 """Exit codes: 0 passed, 1 blocking findings, 2 the review could not be completed."""
 import argparse
+import dataclasses
 import subprocess
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from .ai import run_ai
 from .classify import classify, find_files
+from .config import LEVELS, Config, load_config
 from .models import SEVERITIES, Finding, Review
+from .plan import read_plan, review_plan
 from .providers import connect
-from .report import describe_usage, to_markdown
+from .report import describe_usage, to_json, to_markdown, to_sarif
 from .runbook import write_runbook
+from .suppress import apply_suppressions, load_suppressions
 from .tools import run_tools
 
-LEVELS = (*SEVERITIES, "never")
 
-
-def blocks(finding: Finding, tools_level: str, ai_level: str) -> bool:
-    level = ai_level if finding.source == "ai" else tools_level
+def blocks(finding: Finding, tools_level: str, ai_level: str, config: Config | None = None) -> bool:
+    """The environment's own gate settings, where the config has them, win over the flags."""
+    rules = (config.gate.get(finding.environment, {}) if config and finding.environment else {})
+    if finding.source == "ai":
+        level = rules.get("ai_fail_on", ai_level)
+    else:
+        level = rules.get("fail_on", tools_level)
     return level != "never" and SEVERITIES.index(finding.severity) >= SEVERITIES.index(level)
+
+
+def _rel(path: Path, root: Path) -> str:
+    try:
+        return path.resolve().relative_to(root).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _version() -> str:
+    try:
+        return version("infra-reviewer")
+    except PackageNotFoundError:
+        return "0"
 
 
 def price(text: str) -> tuple[float, float]:
@@ -37,26 +59,50 @@ def review_command(args) -> int:
     target = args.path.resolve()
     if not target.exists():
         raise ValueError(f"no such path: {args.path}")
-    model = connect() if args.ai else None  # first, so a wrong setup fails at once
-    kinds = {f: classify(f) for f in find_files(target, args.changed_since)}
     root = target.parent if target.is_file() else target
-    review = Review(files={f: k for f, k in kinds.items() if k})
+    # Settings and plans first, so a mistake in them fails before anything is sent anywhere
+    config = load_config(root)
+    suppressions = load_suppressions(root)
+    plans = [(p, read_plan(p)) for p in args.plan]
+    model = connect() if args.ai else None
+    kinds = {f: classify(f) for f in find_files(target, args.changed_since)}
+    review = Review(files={f: k for f, k in kinds.items() if k},
+                    others=[f for f, k in kinds.items() if not k and f not in {p for p, _ in plans}])
     for file, kind in review.files.items():
         if kind == "broken-yaml":
             review.findings.append(Finding(
                 file.relative_to(root).as_posix(), 1, "high", "yaml", "Not valid YAML"))
+    for path, data in plans:
+        name = _rel(path, root)
+        env = args.environment or config.environment(name)
+        limit = config.gate.get(env, {}).get("max_changes") if env else None
+        found, summary = review_plan(data, name, env, limit, config.stateful_types)
+        review.findings += found
+        review.plans.append(summary)
     run_tools(review, root)
     if model:
         run_ai(review, root, model, args.max_tokens, args.cache_dir)
-    blocking = [f for f in review.findings if blocks(f, args.fail_on, args.ai_fail_on)]
+    review.findings = [
+        f if f.environment else dataclasses.replace(
+            f, environment=args.environment or config.environment(f.file))
+        for f in review.findings
+    ]
+    apply_suppressions(review, suppressions)
+    blocking = [f for f in review.findings if blocks(f, args.fail_on, args.ai_fail_on, config)]
     usage = describe_usage(model, review.reused, args.max_tokens, args.price) if model else []
+    if blocking:
+        code = 1
+    else:
+        code = 2 if review.errors or (args.require_tools and review.missing) else 0
     report = to_markdown(review, blocking, usage)
     print(report)
     if args.output:
         args.output.write_text(report, encoding="utf-8")
-    if blocking:
-        return 1
-    return 2 if review.errors or (args.require_tools and review.missing) else 0
+    if args.json:
+        args.json.write_text(to_json(review, blocking, code), encoding="utf-8")
+    if args.sarif:
+        args.sarif.write_text(to_sarif(review, _version()), encoding="utf-8")
+    return code
 
 
 def runbook_command(args) -> int:
@@ -84,6 +130,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="USD per million tokens, such as 0.10/0.50, to show the cost")
     review.add_argument("--cache-dir", type=Path, help="reuse AI answers for files that did not change")
     review.add_argument("--output", type=Path, help="also write the report to this file")
+    review.add_argument("--json", type=Path, metavar="FILE", help="also write the result as JSON")
+    review.add_argument("--sarif", type=Path, metavar="FILE",
+                        help="also write SARIF 2.1.0, for code scanning dashboards")
+    review.add_argument("--plan", type=Path, action="append", default=[], metavar="FILE",
+                        help="a plan from `terraform show -json plan.out`; may be repeated")
+    review.add_argument("--environment", metavar="NAME",
+                        help="the environment of everything reviewed, instead of the config's path map")
     review.set_defaults(run=review_command)
 
     runbook = commands.add_parser("runbook", help="draft a runbook from a Prometheus alert")

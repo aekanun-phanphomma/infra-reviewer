@@ -6,7 +6,7 @@ import sys
 from importlib import resources
 from pathlib import Path
 
-from .models import SEVERITIES, Finding, Review
+from .models import AI_SEVERITIES, Finding, Review
 from .providers import Model, ProviderError
 
 MAX_CHARS = 100_000
@@ -69,7 +69,7 @@ def parse_findings(answer: str, file: str, text: str) -> tuple[list[Finding], in
     for item in items:
         evidence = str(item.get("evidence", "")).strip()
         matches = [n for n, line in enumerate(lines, 1) if evidence and evidence == line]
-        if not matches or item.get("severity") not in SEVERITIES or not item.get("problem"):
+        if not matches or item.get("severity") not in AI_SEVERITIES or not item.get("problem"):
             dropped += 1
             continue
         claimed = item["line"] if isinstance(item.get("line"), int) else 0
