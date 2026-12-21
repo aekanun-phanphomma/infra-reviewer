@@ -63,13 +63,23 @@ def test_conftest_failures_block_and_warnings_do_not(tmp_path, monkeypatch):
 def test_conftest_runs_team_policies_and_one_parser_per_kind(tmp_path, monkeypatch):
     (tmp_path / ".infra-reviewer/policies").mkdir(parents=True)
     calls = []
-    fake_run(monkeypatch, ["[]", "[]"], calls)
+    fake_run(monkeypatch, ["[]"] * 4, calls)
     files = {tmp_path / "main.tf": "terraform", tmp_path / "d.yaml": "kubernetes"}
     assert tools.conftest(files, tmp_path) == []
-    assert [c[c.index("--parser") + 1] for c in calls] == ["yaml", "hcl2"]
-    assert all(c.count("--policy") == 2 for c in calls)
-    assert str(tmp_path / ".infra-reviewer/policies") in calls[0]
-    assert str(tmp_path / "main.tf") in calls[1] and str(tmp_path / "d.yaml") not in calls[1]
+    # built-in and team policies run apart, so a team rule cannot switch off a built-in one
+    assert [c[c.index("--parser") + 1] for c in calls] == ["yaml", "yaml", "hcl2", "hcl2"]
+    assert all(c.count("--policy") == 1 for c in calls)
+    assert str(tmp_path / ".infra-reviewer/policies") in calls[1]
+    assert str(tmp_path / ".infra-reviewer/policies") not in calls[0]
+    assert str(tmp_path / "main.tf") in calls[2] and str(tmp_path / "d.yaml") not in calls[2]
+
+
+def test_linked_team_policies_are_refused(tmp_path, monkeypatch):
+    (tmp_path / ".infra-reviewer/policies").mkdir(parents=True)
+    (tmp_path / ".infra-reviewer/policies/x.rego").symlink_to("/etc/hostname")
+    fake_run(monkeypatch, ["[]"] * 2)
+    with pytest.raises(tools.ToolError, match="links are not allowed"):
+        tools.conftest({tmp_path / "d.yaml": "kubernetes"}, tmp_path)
 
 
 def test_conftest_without_json_is_an_error(tmp_path, monkeypatch):

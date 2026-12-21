@@ -76,7 +76,7 @@ def related_files(root: Path, path: Path, kind: str) -> list[Path]:
 def build_context(root: Path, path: Path, kind: str, text: str, base: str | None,
                   around: int = CONTEXT_LINES) -> Context:
     """Whole file without `base`. With it: changed regions of large files, plus related files."""
-    lines = text.splitlines()
+    lines = text.removesuffix("\n").split("\n")  # like git: \n only, no line after the last
     everything = set(range(1, len(lines) + 1))
     if not base:
         return Context(number(lines, everything), everything)

@@ -18,13 +18,19 @@ class Finding:
     rule: str = ""  # the tool's own id, such as CKV_AWS_18
     resource: str = ""  # Terraform address, for plan findings
     environment: str = ""
+    anchor: str = ""  # hash of the flagged line, for findings that quote none; never shown
 
     @property
     def fingerprint(self) -> str:
-        """Stable across line moves, so a suppression keeps matching after unrelated edits."""
-        what = self.evidence or self.resource or self.problem
-        key = "\0".join([self.source, self.rule, self.file, " ".join(what.split())])
-        return hashlib.sha256(key.encode()).hexdigest()[:16]
+        """Stable across line moves, different for a different problem or a different line.
+
+        AI wording changes from run to run, so an AI finding is identified by its line alone.
+        """
+        what = self.evidence or self.resource or self.anchor
+        parts = [self.source, self.rule, self.file, " ".join(what.split())]
+        if self.source != "ai":
+            parts.append(" ".join(self.problem.split()))
+        return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:16]
 
 
 @dataclass

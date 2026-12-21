@@ -218,6 +218,7 @@ def test_plan_change_limit_and_team_stateful_types():
     ("not json", "not a plan in JSON form"),
     ('{"resource_changes": []}', "not the output of"),
     ('{"format_version": "1.2", "errored": true}', "the plan failed"),
+    ('{"format_version": "1.0", "values": {"root_module": {}}}', "not a plan"),
 ])
 def test_bad_plan_is_refused(tmp_path, text, message):
     (tmp_path / "p.json").write_text(text)
@@ -266,6 +267,7 @@ gate:
     ("environments: {prod: [a]}\ngate: {prod: {max_changes: -1}}\n", "whole number"),
     ("environments: {prod: [a]}\ngate: {prod: {approvers: 2}}\n", "may only set"),
     ("stateful_types: ['(']\n", "stateful_types"),
+    ("environments: {prod: [a]}\ngate: {prod: {max_changes: true}}\n", "whole number"),
 ])
 def test_bad_config_is_refused(tmp_path, text, message):
     write(tmp_path, "config.yaml", text)
@@ -280,3 +282,118 @@ def test_environment_flag_applies_to_everything(tmp_path, monkeypatch):
     out = tmp_path / "r.json"
     cli.main(["review", str(tmp_path), "--environment", "prod", "--json", str(out)])
     assert json.loads(out.read_text())["findings"][0]["environment"] == "prod"
+
+
+# Fixes from the QA review
+
+def test_two_secrets_in_one_file_get_two_fingerprints(tmp_path, monkeypatch):
+    (tmp_path / "app.env").write_text("A=1\nKEY_ONE=x\nB=2\nKEY_TWO=y\n")
+    monkeypatch.setattr(cli, "run_tools", lambda review, root: review.findings.extend(
+        Finding("app.env", n, "critical", "gitleaks", "Secret in the code: key (k)", rule="k") for n in (2, 4)))
+    out = tmp_path / "r.json"
+    cli.main(["review", str(tmp_path), "--json", str(out)])
+    prints = [f["fingerprint"] for f in json.loads(out.read_text())["findings"]]
+    assert len(set(prints)) == 2
+    # accepting the first secret does not accept the second one
+    write(tmp_path, "suppressions.yaml",
+          f"- fingerprint: '{prints[0]}'\n  reason: test key\n  owner: a\n  expires: 2999-01-01\n")
+    cli.main(["review", str(tmp_path), "--json", str(out)])
+    assert [f["line"] for f in json.loads(out.read_text())["findings"]] == [4]
+
+
+def test_the_line_hash_follows_a_moved_line(tmp_path):
+    (tmp_path / "a.tf").write_text("x\nresource \"a\" \"b\" {\n")
+    first = cli._anchor(Finding("a.tf", 2, "medium", "checkov", "Bad", rule="R"), tmp_path)
+    (tmp_path / "a.tf").write_text("x\ny\nz\nresource \"a\" \"b\" {\n")
+    moved = cli._anchor(Finding("a.tf", 4, "medium", "checkov", "Bad", rule="R"), tmp_path)
+    assert first.anchor and first.fingerprint == moved.fingerprint
+
+
+@pytest.mark.parametrize("flags, config, blocked", [
+    ([], "gate: {prod: {fail_on: never}}", True),  # a config cannot loosen the gate
+    (["--fail-on", "never"], "", True),  # a critical always blocks
+])
+def test_critical_always_blocks(tmp_path, monkeypatch, flags, config, blocked):
+    (tmp_path / "prod").mkdir()
+    (tmp_path / "prod/main.tf").write_text("a = 1\n")
+    write(tmp_path, "config.yaml", "environments: {prod: ['prod/*']}\n" + config)
+    monkeypatch.setattr(cli, "run_tools", lambda review, root: review.findings.append(
+        Finding("prod/main.tf", 1, "critical", "gitleaks", "Secret", rule="k")))
+    assert (cli.main(["review", str(tmp_path), *flags]) == 1) is blocked
+
+
+def test_environment_settings_only_tighten():
+    from infra_reviewer.config import Config
+    config = Config({"prod": ["*"]}, {"prod": {"fail_on": "high", "ai_fail_on": "low"}})
+    medium = Finding("a.tf", 1, "medium", "checkov", "x", environment="prod")
+    assert cli.blocks(medium, "medium", "high", config)  # high in config is looser: flag wins
+    assert cli.blocks(Finding("a.tf", 1, "low", "ai", "x", "e", environment="prod"), "medium", "high", config)
+
+
+def test_unknown_environment_flag_is_refused(tmp_path):
+    write(tmp_path, "config.yaml", "environments: {prod: ['prod/*']}\n")
+    assert cli.main(["review", str(tmp_path), "--environment", "prd"]) == 2
+
+
+def test_a_plan_given_as_a_relative_path_is_not_scanned_as_a_file(tmp_path, monkeypatch):
+    (tmp_path / "plan.json").write_text((EXAMPLES / "plan.json").read_text())
+    seen = []
+    monkeypatch.setattr(cli, "run_tools", lambda review, root: seen.extend(review.others))
+    monkeypatch.chdir(tmp_path)
+    cli.main(["review", ".", "--plan", "plan.json"])
+    assert seen == []
+
+
+def test_sarif_paths_start_at_the_repository_root(tmp_path, monkeypatch):
+    import subprocess
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    folder = tmp_path / "infra"
+    folder.mkdir()
+    (folder / "main.tf").write_text("a = 1\n")
+    monkeypatch.setattr(cli, "run_tools", lambda review, root: review.findings.append(
+        Finding("main.tf", 1, "high", "checkov", "Bad", rule="R")))
+    out = tmp_path / "r.sarif"
+    cli.main(["review", str(folder), "--sarif", str(out)])
+    location = json.loads(out.read_text())["runs"][0]["results"][0]["locations"][0]
+    assert location["physicalLocation"]["artifactLocation"]["uri"] == "infra/main.tf"
+
+
+@pytest.mark.parametrize("name", ["config.yaml", "suppressions.yaml", "prompts/_context.md"])
+def test_linked_settings_are_refused(tmp_path, name):
+    from infra_reviewer import ai
+    secret = tmp_path / "outside.txt"
+    secret.write_text("TOKEN=abc")
+    (tmp_path / "repo/.infra-reviewer/prompts").mkdir(parents=True)
+    (tmp_path / "repo/.infra-reviewer" / name).symlink_to(secret)
+    root = tmp_path / "repo"
+    with pytest.raises(ValueError, match="links are not allowed"):
+        load_config(root)
+        load_suppressions(root)
+        ai.build_system_prompt("terraform", root)
+
+
+def test_linters_get_only_safe_variables(tmp_path, monkeypatch):
+    import sys
+    for name in ("ARM_CLIENT_SECRET", "GOOGLE_CREDENTIALS", "TF_TOKEN_app_terraform_io", "VAULT_TOKEN"):
+        monkeypatch.setenv(name, "canary")
+    show = [sys.executable, "-c", "import os; print(dict(os.environ))"]
+    done = tools._run(show, tmp_path)
+    assert "canary" not in done.stdout
+    assert "PATH" in done.stdout
+
+
+def test_gitleaks_ignores_repo_ignore_files_and_flags_inline_allows(tmp_path, monkeypatch):
+    (tmp_path / "app.env").write_text("A=1\nKEY=x # gitleaks:allow\n")
+    commands = []
+    monkeypatch.setattr(tools, "_run", lambda command, root, ok=(0, 1): commands.append(command))
+    [finding] = tools.gitleaks({tmp_path / "app.env": "other"}, tmp_path)
+    assert (finding.line, finding.rule, finding.severity) == (2, "inline-allow", "high")
+    ignore = commands[0][commands[0].index("--gitleaks-ignore-path") + 1]
+    assert not Path(ignore).is_relative_to(tmp_path)
+
+
+def test_bad_fingerprint_is_refused(tmp_path):
+    write(tmp_path, "suppressions.yaml",
+          "- fingerprint: 1234\n  reason: r\n  owner: a\n  expires: 2999-01-01\n")
+    with pytest.raises(ValueError, match="16 hex characters"):
+        load_suppressions(tmp_path)

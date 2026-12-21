@@ -29,7 +29,7 @@ inputs:
     description: Folder to review
     default: "."
   fail-on:
-    description: "Lowest linter severity that blocks: low, medium, high or never"
+    description: "Lowest linter severity that blocks: low, medium, high or never. critical always blocks"
     default: medium
   ai-fail-on:
     description: "Lowest AI severity that blocks: low, medium, high or never"
@@ -46,10 +46,10 @@ inputs:
 outputs:
   sarif:
     description: Path of the SARIF 2.1.0 report, for github/codeql-action/upload-sarif
-    value: ${{ runner.temp }}/infra-reviewer.sarif
+    value: ${{ steps.review.outputs.sarif }}
   json:
     description: Path of the JSON report
-    value: ${{ runner.temp }}/infra-reviewer.json
+    value: ${{ steps.review.outputs.json }}
 runs:
   using: composite
   steps:
@@ -92,7 +92,13 @@ runs:
         ENVIRONMENT: ${{ inputs.environment }}
       run: |
         args=(--require-tools --fail-on "$FAIL_ON" --ai-fail-on "$AI_FAIL_ON")
-        args+=(--json "$RUNNER_TEMP/infra-reviewer.json" --sarif "$RUNNER_TEMP/infra-reviewer.sarif")
+        # One name per reviewed path, so two uses in one job do not share or reuse a report
+        name="infra-reviewer-$(printf '%s' "$REVIEW_PATH" | sha256sum | cut -c1-12)"
+        sarif="$RUNNER_TEMP/$name.sarif" json="$RUNNER_TEMP/$name.json"
+        rm -f "$sarif" "$json"
+        echo "sarif=$sarif" >> "$GITHUB_OUTPUT"
+        echo "json=$json" >> "$GITHUB_OUTPUT"
+        args+=(--json "$json" --sarif "$sarif")
         while IFS= read -r plan; do
           if [ -n "$plan" ]; then args+=(--plan "$plan"); fi
         done <<< "$PLANS"

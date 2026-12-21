@@ -7,6 +7,7 @@ from importlib import resources
 from pathlib import Path
 
 from .context import Context, build_context
+from .config import own_path
 from .models import AI_SEVERITIES, Finding, Review
 from .providers import Model, ProviderError
 
@@ -29,7 +30,7 @@ _KNOWN = re.compile(
 def redact(text: str) -> str:
     """Best-effort removal of secrets. Keeps the number of lines unchanged."""
     lines, in_key = [], False
-    for line in text.splitlines():
+    for line in text.split("\n"):
         starts_key = "-----BEGIN" in line and "PRIVATE KEY" in line
         if starts_key or in_key:
             in_key = "-----END" not in line
@@ -48,14 +49,14 @@ def _built_in(name: str) -> str:
 
 def load_prompt(name: str, root: Path) -> str:
     """The team's own .md file wins over the built-in one."""
-    own = root / OVERRIDES / f"{name}.md"
-    return own.read_text(encoding="utf-8") if own.is_file() else _built_in(name)
+    own = own_path(root, OVERRIDES / f"{name}.md")
+    return own.read_text(encoding="utf-8") if own and own.is_file() else _built_in(name)
 
 
 def build_system_prompt(kind: str, root: Path) -> str:
     parts = [load_prompt("_base", root), load_prompt(kind, root)]
-    context = root / OVERRIDES / "_context.md"
-    if context.is_file():
+    context = own_path(root, OVERRIDES / "_context.md")
+    if context and context.is_file():
         parts.append(context.read_text(encoding="utf-8"))
     parts.append(_built_in("_output"))  # not tunable: parse_findings depends on it
     return "\n\n".join(parts)
@@ -69,7 +70,7 @@ def parse_findings(answer: str, file: str, text: str,
     """
     fenced = re.fullmatch(r"\s*```[\w-]*\n(.*)\n```\s*", answer, re.DOTALL)
     items = json.loads(fenced.group(1) if fenced else answer)["findings"]
-    lines = [line.strip() for line in text.splitlines()]
+    lines = [line.strip() for line in text.split("\n")]
     findings, dropped = [], 0
     for item in items:
         evidence = str(item.get("evidence", "")).strip()
@@ -102,7 +103,7 @@ def user_message(name: str, context: Context) -> str:
         parts.append(f"Changed lines: {_ranges(context.changed)}")
     parts.append(context.text)
     for other, body in context.related:
-        lines = redact(body).splitlines()
+        lines = redact(body).removesuffix("\n").split("\n")
         numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(lines, 1))
         parts.append(f"Related file, context only: {other}\n\n{numbered}")
     return "\n\n".join(parts)

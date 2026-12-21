@@ -1,6 +1,7 @@
 """Exit codes: 0 passed, 1 blocking findings, 2 the review could not be completed."""
 import argparse
 import dataclasses
+import hashlib
 import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError, version
@@ -18,14 +19,43 @@ from .suppress import apply_suppressions, load_suppressions
 from .tools import run_tools
 
 
+def _rank(level: str) -> int:
+    return len(SEVERITIES) if level == "never" else SEVERITIES.index(level)
+
+
 def blocks(finding: Finding, tools_level: str, ai_level: str, config: Config | None = None) -> bool:
-    """The environment's own gate settings, where the config has them, win over the flags."""
+    """A critical always blocks. The config can make an environment stricter, never looser,
+    because a pull request can edit the config it is reviewed with."""
+    if finding.severity == "critical":
+        return True
     rules = (config.gate.get(finding.environment, {}) if config and finding.environment else {})
-    if finding.source == "ai":
-        level = rules.get("ai_fail_on", ai_level)
-    else:
-        level = rules.get("fail_on", tools_level)
-    return level != "never" and SEVERITIES.index(finding.severity) >= SEVERITIES.index(level)
+    key, level = ("ai_fail_on", ai_level) if finding.source == "ai" else ("fail_on", tools_level)
+    level = min(level, rules.get(key, level), key=_rank)
+    return SEVERITIES.index(finding.severity) >= _rank(level)
+
+
+def _anchor(finding: Finding, root: Path) -> Finding:
+    """Give a finding that quotes no line a hash of its line, so two problems on two lines
+    never share a fingerprint. The line itself (maybe a secret) is not kept."""
+    if finding.evidence or finding.resource or finding.anchor:
+        return finding
+    try:
+        lines = (root / finding.file).read_text(encoding="utf-8", errors="replace").split("\n")
+        text = " ".join(lines[finding.line - 1].split())
+    except (OSError, IndexError):
+        return finding
+    return dataclasses.replace(finding, anchor=hashlib.sha256(text.encode()).hexdigest()[:16])
+
+
+def _repo_prefix(root: Path) -> str:
+    """Where root is inside its git repository, so SARIF paths match the repository's."""
+    try:
+        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        rel = root.resolve().relative_to(Path(top).resolve()).as_posix()
+    except (subprocess.CalledProcessError, FileNotFoundError, ValueError):
+        return ""
+    return "" if rel == "." else rel + "/"
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -63,11 +93,13 @@ def review_command(args) -> int:
     # Settings and plans first, so a mistake in them fails before anything is sent anywhere
     config = load_config(root)
     suppressions = load_suppressions(root)
-    plans = [(p, read_plan(p)) for p in args.plan]
+    plans = [(p.resolve(), read_plan(p)) for p in args.plan]
+    if args.environment and config.environments and args.environment not in config.environments:
+        raise ValueError(f"--environment {args.environment} is not in .infra-reviewer/config.yaml")
     model = connect() if args.ai else None
     kinds = {f: classify(f) for f in find_files(target, args.changed_since)}
     review = Review(files={f: k for f, k in kinds.items() if k},
-                    others=[f for f, k in kinds.items() if not k and f not in {p for p, _ in plans}])
+                    others=[f for f, k in kinds.items() if not k and f.resolve() not in {p for p, _ in plans}])
     for file, kind in review.files.items():
         if kind == "broken-yaml":
             review.findings.append(Finding(
@@ -83,8 +115,8 @@ def review_command(args) -> int:
     if model:
         run_ai(review, root, model, args.max_tokens, args.cache_dir, args.changed_since)
     review.findings = [
-        f if f.environment else dataclasses.replace(
-            f, environment=args.environment or config.environment(f.file))
+        _anchor(f if f.environment else dataclasses.replace(
+            f, environment=args.environment or config.environment(f.file)), root)
         for f in review.findings
     ]
     apply_suppressions(review, suppressions)
@@ -101,7 +133,7 @@ def review_command(args) -> int:
     if args.json:
         args.json.write_text(to_json(review, blocking, code), encoding="utf-8")
     if args.sarif:
-        args.sarif.write_text(to_sarif(review, _version()), encoding="utf-8")
+        args.sarif.write_text(to_sarif(review, _version(), _repo_prefix(root)), encoding="utf-8")
     return code
 
 

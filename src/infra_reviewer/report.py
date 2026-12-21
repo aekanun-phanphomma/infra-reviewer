@@ -1,4 +1,5 @@
 import json
+from urllib.parse import quote
 from collections import Counter
 
 from .models import SEVERITIES, Finding, Review
@@ -107,7 +108,7 @@ def to_json(review: Review, blocking: list[Finding], code: int) -> str:
     }, indent=2) + "\n"
 
 
-def _result(f: Finding, entry: dict | None = None) -> dict:
+def _result(f: Finding, entry: dict | None = None, prefix: str = "") -> dict:
     rule = f"{f.source}/{f.rule}" if f.rule else f.source
     message = f.problem + (f" ({f.resource})" if f.resource else "") + (f" Fix: {f.fix}" if f.fix else "")
     result = {
@@ -115,7 +116,7 @@ def _result(f: Finding, entry: dict | None = None) -> dict:
         "level": SARIF_LEVEL[f.severity],
         "message": {"text": message},
         "locations": [{"physicalLocation": {
-            "artifactLocation": {"uri": f.file},
+            "artifactLocation": {"uri": quote(prefix + f.file)},
             "region": {"startLine": f.line},
         }}],
         "partialFingerprints": {"infraReviewer/v1": f.fingerprint},
@@ -128,9 +129,10 @@ def _result(f: Finding, entry: dict | None = None) -> dict:
     return result
 
 
-def to_sarif(review: Review, version: str) -> str:
-    """SARIF 2.1.0, for GitHub code scanning and other security dashboards."""
-    results = [_result(f) for f in review.findings] + [_result(f, e) for f, e in review.suppressed]
+def to_sarif(review: Review, version: str, prefix: str = "") -> str:
+    """SARIF 2.1.0, for GitHub code scanning. `prefix` makes paths relative to the repository."""
+    results = ([_result(f, None, prefix) for f in review.findings]
+               + [_result(f, e, prefix) for f, e in review.suppressed])
     rules = sorted({r["ruleId"] for r in results})
     return json.dumps({
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

@@ -12,22 +12,27 @@ Target product design and phases: `docs/DESIGN.md` (read only the section the ta
 ## Code map (`src/infra_reviewer/`)
 | File | Does |
 |---|---|
-| `cli.py` | argparse entry, `review` and `runbook` commands, exit codes 0/1/2, `--fail-on` levels |
+| `cli.py` | argparse entry, `review` and `runbook` commands, exit codes 0/1/2, per-environment gate (`blocks`), `--plan`, `--json`, `--sarif`, `--environment` |
+| `config.py` | `.infra-reviewer/config.yaml`: environments (path globs), gate per env, `stateful_types`, `kubernetes.target_version`; strict validation |
+| `suppress.py` | `.infra-reviewer/suppressions.yaml`: reason + owner + expires required; critical only by fingerprint |
+| `plan.py` | `terraform show -json` → destroy / replace findings (critical on stateful types), change counts, max_changes |
+| `context.py` | diff-aware AI input: changed hunks ± 20 lines with real line numbers, related files (values.yaml, Services, variables/outputs.tf) |
 | `classify.py` | find files (git, `--changed-since`) and decide each file's kind; no AI |
 | `tools.py` | run real linters (checkov, hadolint, actionlint, ansible-lint, kubeconform, helm, promtool, compose, gitleaks, conftest, pluto) → `Finding` |
 | `policies/*.rego` | built-in Conftest rules (Rego v1); ids like `IR_K8S_001` become `Finding.rule` |
-| `ai.py` | build prompts, redact secrets, call model, drop findings without a real quoted line, cache answers, token budget |
+| `ai.py` | build prompts, redact secrets, call model, drop findings without a real quoted line (in diff mode: a sent line of the reviewed file), cap AI at `high`, cache answers, token budget |
 | `providers.py` | `connect()` → `Model` for openai / azure / aws (Bedrock); `ProviderError` |
-| `report.py` | markdown report + token/cost summary |
+| `report.py` | markdown report, JSON (`to_json`), SARIF 2.1.0 (`to_sarif`), token/cost summary |
 | `comment.py` | post/update one PR comment (run by the Action, gets the GitHub token only) |
 | `runbook.py` | draft a runbook from a Prometheus alert |
-| `models.py` | `Finding`, `Review` dataclasses |
+| `models.py` | `Finding` (with `rule`, `resource`, `environment`, `fingerprint`), `Review`; severities low → critical |
 | `prompts/*.md` | built-in prompts per kind; `_base.md`, `_output.md`, `_runbook.md` shared |
 
-Tests: `tests/` (`test_review.py` main, `test_providers.py`, `test_comment.py`,
+Tests: `tests/` (`test_review.py` main, `test_gate.py` = suppressions/SARIF/JSON/plan/environments/gitleaks,
+`test_context.py` = diff context, `test_providers.py`, `test_comment.py`,
 `test_policy.py` = conftest/pluto parsers with fake output,
 `test_real_tools.py` = runs real linters, skipped when not installed).
-Fixtures that must be blocked by CI: `examples/`.
+Fixtures that must be blocked by CI: `examples/` (incl. `examples/plan.json`).
 
 ## Commands
 ```bash
@@ -43,7 +48,9 @@ infra-reviewer review examples              # linters only, offline
   (`PYTHONSAFEPATH=1` in the Action). Trigger is `pull_request`, never `pull_request_target`.
 - An AI finding must quote a line that exists in the file, else it is dropped.
   An unreadable AI answer fails the review (exit 2), never passes it.
-- Exit 2 (incomplete) is never treated as a pass.
+- Exit 2 (incomplete) is never treated as a pass. A wrong config, suppression file or plan is exit 2.
+- Only deterministic checks may give `critical`; the AI is capped at `high`.
+- Reports never contain secret values or plan attribute values, only names and addresses.
 - Pin Actions and linter images by commit SHA / digest.
 - Report text from reviewed code is untrusted: keep mentions, links and HTML disabled.
 - README style: short plain sentences, tables for options. Update README when inputs change.

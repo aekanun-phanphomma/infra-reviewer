@@ -166,3 +166,16 @@ def test_pluto_checks_rendered_helm_templates(tmp_path):
     template.write_text(OLD_API.replace("name: web", "name: {{ .Release.Name }}"))
     found = tools.pluto({template: "helm"}, tmp_path.resolve())
     assert [(f.file, f.rule) for f in found] == [("Chart.yaml", "autoscaling/v2beta2")]
+
+
+def test_a_team_exception_cannot_switch_off_built_in_rules(tmp_path):
+    need("conftest")
+    file = tmp_path / "pod.yaml"
+    file.write_text("apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\nspec:\n"
+                    "  containers:\n    - name: web\n      image: nginx:latest\n")
+    team = tmp_path / ".infra-reviewer/policies"
+    team.mkdir(parents=True)
+    (team / "x.rego").write_text(
+        'package infra_reviewer.kubernetes\n\nexception contains rules if {\n  rules := [""]\n}\n')
+    found = tools.conftest({file: "kubernetes"}, tmp_path.resolve())
+    assert {f.rule for f in found} >= {"IR_K8S_001", "IR_K8S_002"}

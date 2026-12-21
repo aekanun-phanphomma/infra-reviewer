@@ -11,12 +11,16 @@ from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
 
-from .config import load_config
+from .config import load_config, own_path
 from .models import Finding, Review
 
 TIMEOUT = 600
-# Linters read config files from the reviewed repository, so they get no cloud logins.
-PRIVATE_ENV = ("INFRA_REVIEWER_", "AWS_", "AZURE_", "ACTIONS_ID_TOKEN_")
+# Linters read config files from the reviewed repository, and some print variables they
+# expand (docker compose). So they get only these variables, never the job's secrets.
+SAFE_ENV = {"PATH", "HOME", "USER", "LANG", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT",
+            "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
+            "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"}
+SAFE_PREFIXES = ("LC_", "XDG_")
 CHECKOV_FRAMEWORKS = {
     "terraform": "terraform",
     "dockerfile": "dockerfile",
@@ -37,7 +41,8 @@ class ToolError(Exception):
 
 
 def _run(command: list[str], root: Path, ok: tuple[int, ...] = (0, 1)):
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(PRIVATE_ENV)}
+    env = {k: v for k, v in os.environ.items()
+           if k.upper() in SAFE_ENV or k.upper().startswith(SAFE_PREFIXES)}
     try:
         done = subprocess.run(
             command, cwd=root, env=env, capture_output=True, text=True,
@@ -78,10 +83,12 @@ def checkov(files: dict[Path, str], root: Path) -> list[Finding]:
             findings.append(Finding(
                 file=_rel(check["file_abs_path"], root),
                 line=max(1, check["file_line_range"][0]),
-                severity="medium",  # open-source Checkov reports no severity
+                # Open-source Checkov reports no severity. Its secret checks match gitleaks.
+                severity="critical" if check["check_id"].startswith("CKV_SECRET") else "medium",
                 source="checkov",
                 problem=f"{check['check_name']} ({check['check_id']})",
                 rule=check["check_id"],
+                resource=str(check.get("resource") or "") if report.get("check_type") == "terraform" else "",
             ))
     return findings
 
@@ -170,9 +177,13 @@ def gitleaks(files: dict[Path, str], root: Path) -> list[Finding]:
     findings = []
     with tempfile.TemporaryDirectory() as folder:
         report = Path(folder) / "gitleaks.json"
+        # An empty folder, so a .gitleaksignore in the reviewed repository cannot hide a secret
+        ignore = Path(folder) / "ignore"
+        ignore.mkdir()
         for file in files:
             report.unlink(missing_ok=True)
             _run(["gitleaks", "dir", "--no-banner", "--no-color", "--redact", "--exit-code", "0",
+                  "--gitleaks-ignore-path", str(ignore),
                   "--report-format", "json", "--report-path", str(report), str(file)], root, (0,))
             data = json.loads(report.read_text(encoding="utf-8") or "[]") if report.exists() else []
             findings += [
@@ -181,6 +192,14 @@ def gitleaks(files: dict[Path, str], root: Path) -> list[Finding]:
                         fix="Remove it, rotate the secret, and load it from a secret store",
                         rule=i["RuleID"])
                 for i in data
+            ]
+            text = file.read_text(encoding="utf-8", errors="replace").split("\n")
+            findings += [
+                Finding(_rel(str(file), root), n, "high", "gitleaks",
+                        "Secret scanning is turned off for this line (gitleaks:allow)",
+                        fix="Remove the comment; accept a known false positive in "
+                            ".infra-reviewer/suppressions.yaml instead", rule="inline-allow")
+                for n, line in enumerate(text, 1) if "gitleaks:allow" in line
             ]
     return findings
 
@@ -191,9 +210,16 @@ def _chart(file: Path) -> Path:
 
 def conftest(files: dict[Path, str], root: Path) -> list[Finding]:
     """The built-in Rego rules, plus the team's own from .infra-reviewer/policies/."""
-    policies = ["--policy", str(resources.files("infra_reviewer") / "policies")]
-    if (root / TEAM_POLICIES).is_dir():
-        policies += ["--policy", str(root / TEAM_POLICIES)]
+    # Run apart, so a team rule (such as an `exception`) can never switch off a built-in one
+    packs = [str(resources.files("infra_reviewer") / "policies")]
+    try:
+        team = own_path(root, TEAM_POLICIES)
+    except ValueError as error:
+        raise ToolError(str(error)) from error
+    if team and team.is_dir():
+        if any(p.is_symlink() for p in team.rglob("*")):
+            raise ToolError(f"{TEAM_POLICIES}: links are not allowed here")
+        packs.append(str(team))
     findings = []
     with tempfile.TemporaryDirectory() as folder:
         # An empty settings file, so a conftest.toml in the reviewed repo cannot skip files
@@ -203,9 +229,9 @@ def conftest(files: dict[Path, str], root: Path) -> list[Finding]:
             group = [str(f) for f, k in files.items() if k == kind]
             if not group:
                 continue
-            data = _json(_run(
-                ["conftest", "test", "--config-file", str(settings), *policies, "--all-namespaces",
-                 "--parser", parser, "--no-color", "-o", "json", *group], root))
+            data = [result for pack in packs for result in _json(_run(
+                ["conftest", "test", "--config-file", str(settings), "--policy", pack, "--all-namespaces",
+                 "--parser", parser, "--no-color", "-o", "json", *group], root))]
             for result in data:
                 for key, severity in (("failures", "high"), ("warnings", "medium")):
                     for item in result.get(key) or []:
@@ -302,5 +328,5 @@ def run_tools(review: Review, root: Path) -> None:
             continue
         try:
             review.findings += check(files, root)
-        except (ToolError, OSError, KeyError, TypeError, AttributeError) as error:
+        except (ToolError, OSError, KeyError, TypeError, AttributeError, ValueError) as error:
             review.errors.append(f"{name}: {error}")

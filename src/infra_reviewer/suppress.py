@@ -5,10 +5,12 @@ can only be accepted by its exact fingerprint, never by a rule for many files.
 """
 import datetime
 import fnmatch
+import re
 from pathlib import Path
 
 import yaml
 
+from .config import own_path
 from .models import Finding, Review
 
 FILE = Path(".infra-reviewer/suppressions.yaml")
@@ -32,8 +34,8 @@ def _date(value, n: int) -> datetime.date:
 
 
 def load_suppressions(root: Path) -> list[dict]:
-    path = root / FILE
-    if not path.is_file():
+    path = own_path(root, FILE)
+    if not path:
         return []
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or []
     if not isinstance(data, list):
@@ -46,6 +48,8 @@ def load_suppressions(root: Path) -> list[dict]:
             _fail(f"entry {n}: unknown key {', '.join(sorted(set(item) - KEYS))}")
         if not item.get("fingerprint") and not item.get("rule"):
             _fail(f"entry {n}: needs a fingerprint or a rule")
+        if "fingerprint" in item and not re.fullmatch(r"[0-9a-f]{16}", str(item["fingerprint"])):
+            _fail(f"entry {n}: fingerprint must be 16 hex characters, in quotes")
         for key in REQUIRED:
             if not str(item.get(key) or "").strip():
                 _fail(f"entry {n}: {key} is required")

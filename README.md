@@ -115,6 +115,7 @@ Files show what changed. The plan shows what will happen. Give the Action the pl
       - uses: aekanun-phanphomma/infra-reviewer@main
         with:
           plan: plan.json
+          environment: prod   # the plan file's own path rarely matches the config's globs
 ```
 
 Every resource that will be destroyed or replaced is listed, with the field that forces a replacement.
@@ -131,9 +132,24 @@ Every run writes SARIF 2.1.0 and JSON. To see findings in the Security tab, add
 ### What blocks a merge
 
 Linter, plan and secret findings from `medium` up and AI findings from `high` up. Change this with `fail-on` and
-`ai-fail-on` (`low`, `medium`, `high`, `critical`, `never`). Only checks that cannot be talked
-round give `critical`: secrets and data-holding resources about to be destroyed. The AI can say `high` at most. A good way to start is `ai-fail-on: never`:
-the team sees the AI comments for a while before they can block anyone.
+`ai-fail-on` (`low`, `medium`, `high`, `never`). Only checks that cannot be talked
+round give `critical`: secrets and data-holding resources about to be destroyed. A `critical` always
+blocks, whatever these settings say, unless it is accepted by fingerprint (below). The AI can say `high` at most.
+A good way to start is `ai-fail-on: never`: the team sees the AI comments for a while before they can block anyone.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `path` | `.` | Folder to review |
+| `plan` | | Plan JSON files, one per line |
+| `environment` | | Environment of everything reviewed, such as `prod` |
+| `fail-on` / `ai-fail-on` | `medium` / `high` | Lowest severity that blocks |
+| `comment` | `true` | Show the report as a pull request comment |
+| `max-tokens`, `price` | `500000`, | AI budget and cost display |
+
+| Output | Meaning |
+|---|---|
+| `sarif` | Path of the SARIF 2.1.0 report |
+| `json` | Path of the JSON report, with the decision and every fingerprint |
 
 | Exit code | Meaning |
 |---|---|
@@ -211,7 +227,8 @@ stateful_types:         # extra regular expressions, matched to the whole resour
   - "aws_memorydb_cluster"
 ```
 
-Environments without a `gate` entry use `fail-on` and `ai-fail-on`. With `environment: prod` in the
+Environments without a `gate` entry use `fail-on` and `ai-fail-on`. A `gate` entry can only be stricter
+than those; a looser one is ignored. With `environment: prod` in the
 Action, everything counts as prod.
 
 ### Accept a finding, with a reason and an end date
@@ -224,7 +241,7 @@ When a finding is a known and accepted risk, add it to `.infra-reviewer/suppress
   reason: Sandbox buckets are deleted every night
   owner: platform-team
   expires: 2027-03-31
-- fingerprint: 3f9c0a1b2c3d4e5f   # one exact finding, from the JSON or SARIF report
+- fingerprint: "3f9c0a1b2c3d4e5f"   # one exact finding, in quotes, from the JSON or SARIF report
   reason: Database is being moved to Aurora, data copied, see CHG-1234
   owner: dba-team
   expires: 2027-01-15
@@ -235,11 +252,16 @@ Accepted and expired entries are listed in every report, so nothing is hidden.
 A `critical` finding can only be accepted by its fingerprint, never by a rule.
 The fingerprint stays the same when lines move, and changes when the problem changes.
 
-A pull request can edit these files and so weaken its own review. Protect `.infra-reviewer/`, and the
-workflow, with `CODEOWNERS`.
-
 A pull request can edit these files, its policies and its config, and so weaken its own review.
-Protect them, and the workflow, with `CODEOWNERS`.
+Protect `.infra-reviewer/`, and the workflow, with `CODEOWNERS`. The tool limits the damage on its own too:
+
+- Environment settings can make the gate stricter, never looser, and a `critical` always blocks.
+- A team Rego rule runs apart from the built-in ones, so it cannot switch them off.
+- `.gitleaksignore` is not read, and a `gitleaks:allow` comment is itself a blocking finding.
+- Links in `.infra-reviewer/` stop the review, so it cannot read files from elsewhere.
+
+Inline skip comments of other linters, such as `#checkov:skip` and `# hadolint ignore`, still work.
+Review them like any other change.
 
 ## Run it on your machine
 
@@ -288,7 +310,8 @@ chain with `AWS_REGION`. Linters you have not installed are listed as "Not check
 - With AI on, file contents go to the provider you choose. Passwords and keys are redacted first, on a best-effort basis.
 - It comments on infrastructure cost choices but does not calculate cloud prices.
 - Pull requests from forks get no secrets or cloud identity, so the AI review fails there.
-- The Action needs a Linux runner with Docker and Helm, such as `ubuntu-latest`.
+- The Action needs a Linux runner with Docker, Helm and Go, such as `ubuntu-latest`. Pluto is built
+  with `go install` on each run, which adds time.
 
 ## Development
 

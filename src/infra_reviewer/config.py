@@ -32,9 +32,28 @@ def _fail(message: str):
     raise ValueError(f"{FILE}: {message}")
 
 
+def own_path(root: Path, rel: Path) -> Path | None:
+    """`root / rel` if it exists. A link, or a path that leaves root, stops the review.
+
+    Settings, prompts and policies come from the reviewed repository. A link could make
+    them read another file, such as /proc/self/environ, into a report or a prompt.
+    """
+    path, current = root / rel, root
+    for part in Path(rel).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"{rel}: links are not allowed here")
+    if not path.exists():
+        return None
+    inside = root.resolve()
+    if path.resolve() != inside and inside not in path.resolve().parents:
+        raise ValueError(f"{rel}: must stay inside the reviewed folder")
+    return path
+
+
 def load_config(root: Path) -> Config:
-    path = root / FILE
-    if not path.is_file():
+    path = own_path(root, FILE)
+    if not path:
         return Config()
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
@@ -57,7 +76,8 @@ def load_config(root: Path) -> Config:
         for key in ("fail_on", "ai_fail_on"):
             if key in rules and rules[key] not in LEVELS:
                 _fail(f"gate.{env}.{key} must be one of {', '.join(LEVELS)}")
-        if "max_changes" in rules and not (isinstance(rules["max_changes"], int) and rules["max_changes"] >= 0):
+        limit = rules.get("max_changes", 0)
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
             _fail(f"gate.{env}.max_changes must be a whole number")
     types = data.get("stateful_types") or []
     if not isinstance(types, list) or not all(isinstance(t, str) for t in types):

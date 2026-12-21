@@ -50,6 +50,9 @@ def read_plan(path: Path) -> dict:
         raise ValueError(f"{path}: not the output of `terraform show -json`")
     if data.get("errored"):
         raise ValueError(f"{path}: the plan failed, so it cannot be reviewed")
+    if "planned_values" not in data and "resource_changes" not in data:  # state, not a plan
+        raise ValueError(f"{path}: this is not a plan (maybe a state file); "
+                         "use `terraform show -json plan.out`")
     return data
 
 
@@ -66,6 +69,8 @@ def review_plan(data: dict, name: str, environment: str = "", max_changes: int |
         if action not in ("destroy", "replace"):
             continue
         address, kind = change["address"], change.get("type", "")
+        if change.get("deposed"):
+            address += f" (deposed object {change['deposed']})"
         keeps_data = bool(stateful.fullmatch(kind))
         if action == "destroy":
             problem = f"Destroys {address}"
@@ -91,4 +96,6 @@ def review_plan(data: dict, name: str, environment: str = "", max_changes: int |
             environment=environment))
     summary = (f"{name}{f' ({environment})' if environment else ''}: {counts['create']} to add, "
                f"{counts['update']} to change, {counts['destroy']} to destroy, {counts['replace']} to replace")
+    if counts["forget"]:
+        summary += f", {counts['forget']} to remove from state only"
     return findings, summary
