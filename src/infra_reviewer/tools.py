@@ -8,8 +8,10 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
+from importlib import resources
 from pathlib import Path
 
+from .config import load_config
 from .models import Finding, Review
 
 TIMEOUT = 600
@@ -23,6 +25,11 @@ CHECKOV_FRAMEWORKS = {
     "azure-pipelines": "azure_pipelines",
     "ansible": "ansible",
 }
+
+
+TEAM_POLICIES = Path(".infra-reviewer/policies")
+POLICY_PARSERS = {"kubernetes": "yaml", "terraform": "hcl2"}
+RULE_ID = re.compile(r"([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+):\s*(.+)", re.DOTALL)  # "IR_K8S_001: text"
 
 
 class ToolError(Exception):
@@ -143,7 +150,7 @@ promtool = _one_by_one("promtool", ["check", "rules", "FILE"])
 
 
 def helm(files: dict[Path, str], root: Path) -> list[Finding]:
-    charts = {next(d for d in f.parents if (d / "Chart.yaml").is_file()) for f in files}
+    charts = {_chart(f) for f in files}
     findings = []
     for chart in sorted(charts):
         done = _run(["helm", "lint", str(chart)], root)
@@ -178,6 +185,86 @@ def gitleaks(files: dict[Path, str], root: Path) -> list[Finding]:
     return findings
 
 
+def _chart(file: Path) -> Path:
+    return next(d for d in file.parents if (d / "Chart.yaml").is_file())
+
+
+def conftest(files: dict[Path, str], root: Path) -> list[Finding]:
+    """The built-in Rego rules, plus the team's own from .infra-reviewer/policies/."""
+    policies = ["--policy", str(resources.files("infra_reviewer") / "policies")]
+    if (root / TEAM_POLICIES).is_dir():
+        policies += ["--policy", str(root / TEAM_POLICIES)]
+    findings = []
+    with tempfile.TemporaryDirectory() as folder:
+        # An empty settings file, so a conftest.toml in the reviewed repo cannot skip files
+        settings = Path(folder) / "conftest.toml"
+        settings.write_text("")
+        for kind, parser in POLICY_PARSERS.items():
+            group = [str(f) for f, k in files.items() if k == kind]
+            if not group:
+                continue
+            data = _json(_run(
+                ["conftest", "test", "--config-file", str(settings), *policies, "--all-namespaces",
+                 "--parser", parser, "--no-color", "-o", "json", *group], root))
+            for result in data:
+                for key, severity in (("failures", "high"), ("warnings", "medium")):
+                    for item in result.get(key) or []:
+                        found = RULE_ID.fullmatch(item["msg"].strip())
+                        rule, text = found.groups() if found else ("policy", item["msg"])
+                        findings.append(Finding(
+                            _rel(result["filename"], root), 1, severity, "conftest",
+                            f"{text} ({rule})" if found else text, rule=rule))
+    return findings
+
+
+def pluto(files: dict[Path, str], root: Path) -> list[Finding]:
+    """Kubernetes APIs that are deprecated or removed in the target version. Charts are rendered first."""
+    try:
+        version = load_config(root).kubernetes_version
+    except ValueError as error:
+        raise ToolError(str(error)) from error
+    target = ["--target-versions", f"k8s={version}"] if version else []
+    findings = []
+    for file, kind in files.items():
+        if kind == "kubernetes":
+            findings += _deprecations(file, file, target, root)
+    charts = sorted({_chart(f) for f, k in files.items() if k == "helm"})
+    if charts and not shutil.which("helm"):
+        raise ToolError("helm is needed to render charts")
+    with tempfile.TemporaryDirectory() as folder:
+        rendered = Path(folder) / "rendered.yaml"
+        for chart in charts:
+            kube = ["--kube-version", version] if version else []
+            done = _run(["helm", "template", str(chart), *kube], root, tuple(range(256)))
+            if done.returncode:  # a broken chart blocks, it does not make the review incomplete
+                message = " ".join((done.stderr or done.stdout).split())[-400:]
+                findings.append(Finding(
+                    _rel(str(chart / "Chart.yaml"), root), 1, "medium", "pluto",
+                    f"Chart could not be rendered, so its Kubernetes APIs were not checked: {message}",
+                    fix="Fix the chart, or run `helm dependency build` before the review"))
+                continue
+            rendered.write_text(done.stdout)
+            findings += _deprecations(rendered, chart / "Chart.yaml", target, root)
+    return findings
+
+
+def _deprecations(path: Path, shown: Path, target: list[str], root: Path) -> list[Finding]:
+    # exit 2, 3, 4: deprecated, removed, or no replacement yet
+    data = _json(_run(["pluto", "detect", str(path), "-o", "json", *target], root, (0, 2, 3, 4)))
+    findings = []
+    for item in data.get("items") or []:
+        api = item["api"]
+        if not (item["removed"] or item["deprecated"]):
+            continue
+        when = f"removed in {api['removed-in']}" if item["removed"] else f"deprecated in {api['deprecated-in']}"
+        findings.append(Finding(
+            _rel(str(shown), root), 1, "high" if item["removed"] else "medium", "pluto",
+            f"{api['kind']} {item['name']}: {api['version']} is {when}",
+            fix=f"Use {api['replacement-api']}" if api.get("replacement-api") else "",
+            rule=api["version"]))
+    return findings
+
+
 ALL = "all"  # every file found, even of no known kind
 TOOLS: dict[str, tuple[Callable, set[str] | str | None]] = {
     "checkov": (checkov, None),  # None: every file, because it also looks for secrets
@@ -189,6 +276,8 @@ TOOLS: dict[str, tuple[Callable, set[str] | str | None]] = {
     "promtool": (promtool, {"prometheus"}),
     "helm": (helm, {"helm"}),
     "gitleaks": (gitleaks, ALL),
+    "conftest": (conftest, set(POLICY_PARSERS)),
+    "pluto": (pluto, {"kubernetes", "helm"}),
 }
 
 

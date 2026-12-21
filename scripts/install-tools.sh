@@ -18,6 +18,9 @@ copy rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fe
 copy ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e /kubeconform
 copy hadolint/hadolint:v2.17.0@sha256:fcfb13bca1f605f3eb57d6afe57feb3451d1d4cbdfee1d3bdeeb3e7275b0f569 /bin/hadolint
 copy prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c /bin/promtool
+copy openpolicyagent/conftest:v0.71.1@sha256:0e77cdf7c1fcde035f3c579e4aaa6664ee2a8be5777eaa9af9f520cdd02280c0 /conftest
+# TODO: pin digest (could not be looked up when this line was added)
+copy us-docker.pkg.dev/fairwinds-ops/oss/pluto:v5.24.7 /pluto
 
 # Each Python linter gets its own environment, so its pins cannot clash with anything else
 for tool in checkov==3.4.15 ansible-lint==26.11.1; do

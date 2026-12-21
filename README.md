@@ -6,14 +6,14 @@ missing rollback. Think of it as a unit test for your Terraform, pipelines and m
 
 | Files | Checked by | Also reviewed by AI |
 |---|---|---|
-| Terraform | Checkov | yes |
+| Terraform | Checkov, Conftest policies | yes |
 | Dockerfile | hadolint, Checkov | yes |
 | Docker Compose | `docker compose config` | yes |
 | GitHub Actions | actionlint, Checkov | yes |
 | Azure Pipelines | Checkov | yes |
 | Ansible | ansible-lint, Checkov | yes |
-| Kubernetes | kubeconform, Checkov | yes |
-| Helm | `helm lint`, Checkov | yes |
+| Kubernetes | kubeconform, Conftest policies, Pluto (old APIs), Checkov | yes |
+| Helm | `helm lint`, Pluto on `helm template` output, Checkov | yes |
 | Prometheus alerts | promtool | yes |
 
 Files are recognised by name and content. You do not have to move anything.
@@ -139,10 +139,37 @@ Add files to `.infra-reviewer/prompts/` in the reviewed folder:
 | `terraform.md`, `helm.md`, ... | Replaces the [built-in prompt](src/infra_reviewer/prompts) for that kind |
 | `_base.md` | Replaces the general instructions |
 
+### Policies
+
+Built-in [Rego policies](src/infra_reviewer/policies) run with Conftest:
+
+| Rule | Checks | Severity |
+|---|---|---|
+| `IR_K8S_001` | Image has no tag, or uses `latest` | medium |
+| `IR_K8S_002` | Container sets no `resources.limits` | medium |
+| `IR_K8S_003` | Container runs privileged | high |
+| `IR_K8S_004` | Pod uses the host network | high |
+| `IR_TF_001` | S3 public access block turns a setting off | high |
+| `IR_TF_002` | Security group opens SSH or RDP to the internet | high |
+
+Add your own `.rego` files to `.infra-reviewer/policies/`. Any package name works.
+A `deny` rule gives a high finding, a `warn` rule a medium one. Both block with the default `--fail-on medium`.
+Start the message with an id, such as `"ACME_001: ..."`, and it becomes the rule name.
+Terraform files are read with `--parser hcl2`, Kubernetes files with `--parser yaml`.
+
+Pluto reports Kubernetes APIs that are deprecated (medium) or removed (high).
+Charts are rendered with `helm template` first. Set your cluster version in
+`.infra-reviewer/config.yaml`, in quotes. Without it, Pluto uses its own default, which is old:
+
+```yaml
+kubernetes:
+  target_version: "1.33"
+```
+
 The linters keep reading their own files, such as `.checkov.yaml`, `.ansible-lint` and `.hadolint.yaml`.
 
-A pull request can edit these files and so weaken its own review. Protect them, and the workflow,
-with `CODEOWNERS`.
+A pull request can edit these files, its policies and its config, and so weaken its own review.
+Protect them, and the workflow, with `CODEOWNERS`.
 
 ## Run it on your machine
 

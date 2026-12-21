@@ -14,7 +14,8 @@ Target product design and phases: `docs/DESIGN.md` (read only the section the ta
 |---|---|
 | `cli.py` | argparse entry, `review` and `runbook` commands, exit codes 0/1/2, `--fail-on` levels |
 | `classify.py` | find files (git, `--changed-since`) and decide each file's kind; no AI |
-| `tools.py` | run real linters (checkov, hadolint, actionlint, ansible-lint, kubeconform, helm, promtool, compose) → `Finding` |
+| `tools.py` | run real linters (checkov, hadolint, actionlint, ansible-lint, kubeconform, helm, promtool, compose, gitleaks, conftest, pluto) → `Finding` |
+| `policies/*.rego` | built-in Conftest rules (Rego v1); ids like `IR_K8S_001` become `Finding.rule` |
 | `ai.py` | build prompts, redact secrets, call model, drop findings without a real quoted line, cache answers, token budget |
 | `providers.py` | `connect()` → `Model` for openai / azure / aws (Bedrock); `ProviderError` |
 | `report.py` | markdown report + token/cost summary |
@@ -24,6 +25,7 @@ Target product design and phases: `docs/DESIGN.md` (read only the section the ta
 | `prompts/*.md` | built-in prompts per kind; `_base.md`, `_output.md`, `_runbook.md` shared |
 
 Tests: `tests/` (`test_review.py` main, `test_providers.py`, `test_comment.py`,
+`test_policy.py` = conftest/pluto parsers with fake output,
 `test_real_tools.py` = runs real linters, skipped when not installed).
 Fixtures that must be blocked by CI: `examples/`.
 
