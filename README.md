@@ -6,15 +6,17 @@ missing rollback. Think of it as a unit test for your Terraform, pipelines and m
 
 | Files | Checked by | Also reviewed by AI |
 |---|---|---|
-| Terraform | Checkov | yes |
+| Terraform | Checkov, Conftest policies | yes |
 | Dockerfile | hadolint, Checkov | yes |
 | Docker Compose | `docker compose config` | yes |
 | GitHub Actions | actionlint, Checkov | yes |
 | Azure Pipelines | Checkov | yes |
 | Ansible | ansible-lint, Checkov | yes |
-| Kubernetes | kubeconform, Checkov | yes |
-| Helm | `helm lint`, Checkov | yes |
+| Kubernetes | kubeconform, Conftest policies, Pluto (old APIs), Checkov | yes |
+| Helm | `helm lint`, Pluto on `helm template` output, Checkov | yes |
 | Prometheus alerts | promtool | yes |
+| Terraform plans (`terraform show -json`) | destroy and replace check | no |
+| Every file, any kind | gitleaks (secrets) | no |
 
 Files are recognised by name and content. You do not have to move anything.
 
@@ -24,10 +26,12 @@ Files are recognised by name and content. You do not have to move anything.
 flowchart TD
     files["Files changed in the pull request"] --> classify["Recognise each file"]
     classify --> linters["Run the linters for that kind"]
-    linters --> ai["AI review: secrets redacted first,<br/>findings without a real line dropped"]
-    prompts["Prompts in .md files,<br/>tunable by your team"] --> ai
-    ai <--> model["OpenAI, Azure OpenAI<br/>or Claude on Amazon Bedrock"]
-    ai --> report["Decision, and a comment<br/>on the pull request"]
+    linters --> reviewers["AI reviewers in parallel:<br/>security, reliability, cost<br/>(+ standards from your knowledge files)"]
+    prompts["Prompts and knowledge in .md files,<br/>tunable by your team"] --> reviewers
+    reviewers --> merge["Orchestrator: one finding per line,<br/>findings without a real line dropped"]
+    merge --> verify["Verifier: may drop or soften,<br/>never add or raise"]
+    reviewers <--> model["OpenAI, Azure OpenAI<br/>or Claude on Amazon Bedrock"]
+    verify --> report["Decision, and a comment<br/>on the pull request"]
     report --> pass["0: passed"]
     report --> block["1: blocked"]
     report --> incomplete["2: not completed,<br/>never counted as a pass"]
@@ -104,11 +108,50 @@ what to fix without opening the logs. It is also in the job summary. The comment
 `pull-requests: write`; without it, as on pull requests from forks, the job logs a warning and the
 check still passes or blocks as usual. Turn the comment off with `comment: "false"`.
 
+### Terraform plans: what will be destroyed
+
+Files show what changed. The plan shows what will happen. Give the Action the plan as JSON:
+
+```yaml
+      - run: terraform plan -out plan.out && terraform show -json plan.out > plan.json
+      - uses: aekanun-phanphomma/infra-reviewer@main
+        with:
+          plan: plan.json
+          environment: prod   # the plan file's own path rarely matches the config's globs
+```
+
+Every resource that will be destroyed or replaced is listed, with the field that forces a replacement.
+For types that hold data or identity, such as databases, buckets, keys, DNS zones and resource groups,
+it is `critical`. Only addresses and attribute names reach the report, never values.
+Add your own types with `stateful_types` in the config below.
+
+### Results in GitHub code scanning
+
+Every run writes SARIF 2.1.0 and JSON. To see findings in the Security tab, add
+`security-events: write` and upload the file named by the `sarif` output with
+`github/codeql-action/upload-sarif` (pin it by commit SHA).
+
 ### What blocks a merge
 
-Linter findings from `medium` up and AI findings from `high` up. Change this with `fail-on` and
-`ai-fail-on` (`low`, `medium`, `high`, `never`). A good way to start is `ai-fail-on: never`:
-the team sees the AI comments for a while before they can block anyone.
+Linter, plan and secret findings from `medium` up and AI findings from `high` up. Change this with `fail-on` and
+`ai-fail-on` (`low`, `medium`, `high`, `never`). Only checks that cannot be talked
+round give `critical`: secrets and data-holding resources about to be destroyed. A `critical` always
+blocks, whatever these settings say, unless it is accepted by fingerprint (below). The AI can say `high` at most.
+A good way to start is `ai-fail-on: never`: the team sees the AI comments for a while before they can block anyone.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `path` | `.` | Folder to review |
+| `plan` | | Plan JSON files, one per line |
+| `environment` | | Environment of everything reviewed, such as `prod` |
+| `fail-on` / `ai-fail-on` | `medium` / `high` | Lowest severity that blocks |
+| `comment` | `true` | Show the report as a pull request comment |
+| `max-tokens`, `price` | `500000`, | AI budget and cost display |
+
+| Output | Meaning |
+|---|---|
+| `sarif` | Path of the SARIF 2.1.0 report |
+| `json` | Path of the JSON report, with the decision and every fingerprint |
 
 | Exit code | Meaning |
 |---|---|
@@ -129,6 +172,10 @@ Every report ends with the tokens used. Set `price` to your provider's current r
 no more files are sent, and the review fails and lists the files it skipped. Input is
 estimated before sending, so a run can end slightly over. Unchanged files come from the cache and cost nothing.
 
+Each file is read by every AI reviewer, then checked once more by the verifier when there are
+findings. With the default three reviewers, expect about 3 to 4 times the tokens of a single pass.
+To spend less, list fewer reviewers or turn the verifier off (see below).
+
 ## Tune it for your team
 
 Add files to `.infra-reviewer/prompts/` in the reviewed folder:
@@ -138,11 +185,129 @@ Add files to `.infra-reviewer/prompts/` in the reviewed folder:
 | `_context.md` | Added to every prompt. Describe your environment, budget and rules here |
 | `terraform.md`, `helm.md`, ... | Replaces the [built-in prompt](src/infra_reviewer/prompts) for that kind |
 | `_base.md` | Replaces the general instructions |
+| `reviewers/security.md`, `reviewers/reliability.md`, ... | Replaces a reviewer's focus. Add `reviewers/<name>.md` to create your own reviewer |
+| `_verify.md` | Replaces the verifier's instructions |
+
+The answer format (`_output.md`) is not tunable, because the checks that drop invented findings depend on it.
+
+### AI reviewers and the verifier
+
+Each file goes to several reviewers at the same time, each with one focus:
+
+| Reviewer | Looks for |
+|---|---|
+| `security` | Who can reach, read, change or delete it; secrets; encryption; least privilege |
+| `reliability` | Outages and data loss: single points of failure, unsafe rollouts, missing health checks, backups |
+| `cost` | Waste and spend that can grow without limit |
+| `standards` | Your team's rules from `.infra-reviewer/knowledge/`. Runs only when that folder has files |
+| `general` | All of the above in one pass. Use it alone to save tokens |
+
+Their findings are merged with no model: one finding per line, the most severe one, labelled with
+every reviewer that flagged that line. A verifier then reads the merged list. It may keep a finding,
+drop it or lower its severity. It cannot add one or raise one, and a finding it does not list is
+dropped. If a reviewer or the verifier fails, the findings so far are still shown and the review is
+marked not completed.
+
+Each reviewer also sees the file's environment, a summary of any Terraform plan, and what the
+linters already reported, so it does not repeat them.
+
+Choose reviewers in `.infra-reviewer/config.yaml`:
+
+```yaml
+ai:
+  reviewers: [security, reliability]   # default: security, reliability, cost
+  verify: true                         # default: true
+```
+
+### Team knowledge: naming, tagging and other standards
+
+Put short `.md` files in `.infra-reviewer/knowledge/`, for example `naming.md` and `tagging.md`.
+When the folder has files, the `standards` reviewer checks each file against them, and only against
+them. The other reviewers do not see them. Start from the [templates](docs/knowledge-template).
+Keep them short: the folder is limited to 30,000 characters, and links are refused.
+
+### Policies
+
+Built-in [Rego policies](src/infra_reviewer/policies) run with Conftest:
+
+| Rule | Checks | Severity |
+|---|---|---|
+| `IR_K8S_001` | Image has no tag, or uses `latest` | medium |
+| `IR_K8S_002` | Container sets no `resources.limits` | medium |
+| `IR_K8S_003` | Container runs privileged | high |
+| `IR_K8S_004` | Pod uses the host network | high |
+| `IR_TF_001` | S3 public access block turns a setting off | high |
+| `IR_TF_002` | Security group opens SSH or RDP to the internet | high |
+
+Add your own `.rego` files to `.infra-reviewer/policies/`. Any package name works.
+A `deny` rule gives a high finding, a `warn` rule a medium one. Both block with the default `--fail-on medium`.
+Start the message with an id, such as `"ACME_001: ..."`, and it becomes the rule name.
+Terraform files are read with `--parser hcl2`, Kubernetes files with `--parser yaml`.
+
+Pluto reports Kubernetes APIs that are deprecated (medium) or removed (high).
+Charts are rendered with `helm template` first. Set your cluster version in
+`.infra-reviewer/config.yaml`, in quotes. Without it, Pluto uses its own default, which is old:
+
+```yaml
+kubernetes:
+  target_version: "1.33"
+```
 
 The linters keep reading their own files, such as `.checkov.yaml`, `.ansible-lint` and `.hadolint.yaml`.
 
-A pull request can edit these files and so weaken its own review. Protect them, and the workflow,
-with `CODEOWNERS`.
+### Environments: stricter rules for prod
+
+`.infra-reviewer/config.yaml` names your environments by path and sets the gate for each.
+A setting that is wrong or unknown stops the review, so a typo cannot quietly weaken it.
+
+```yaml
+environments:
+  prod: ["envs/prod/*", "clusters/prod/*"]
+  dev: ["envs/dev/*"]
+gate:
+  prod:
+    fail_on: low        # every linter finding blocks in prod
+    ai_fail_on: medium
+    max_changes: 20     # a plan that changes more resources is blocked
+stateful_types:         # extra regular expressions, matched to the whole resource type
+  - "aws_memorydb_cluster"
+```
+
+Environments without a `gate` entry use `fail-on` and `ai-fail-on`. A `gate` entry can only be stricter
+than those; a looser one is ignored. With `environment: prod` in the
+Action, everything counts as prod.
+
+### Accept a finding, with a reason and an end date
+
+When a finding is a known and accepted risk, add it to `.infra-reviewer/suppressions.yaml`:
+
+```yaml
+- rule: CKV_AWS_18            # by rule, for files that match path
+  path: "envs/sandbox/*"
+  reason: Sandbox buckets are deleted every night
+  owner: platform-team
+  expires: 2027-03-31
+- fingerprint: "3f9c0a1b2c3d4e5f"   # one exact finding, in quotes, from the JSON or SARIF report
+  reason: Database is being moved to Aurora, data copied, see CHG-1234
+  owner: dba-team
+  expires: 2027-01-15
+```
+
+Every entry needs `reason`, `owner` and `expires`. After that date the finding blocks again.
+Accepted and expired entries are listed in every report, so nothing is hidden.
+A `critical` finding can only be accepted by its fingerprint, never by a rule.
+The fingerprint stays the same when lines move, and changes when the problem changes.
+
+A pull request can edit these files, its policies and its config, and so weaken its own review.
+Protect `.infra-reviewer/`, and the workflow, with `CODEOWNERS`. The tool limits the damage on its own too:
+
+- Environment settings can make the gate stricter, never looser, and a `critical` always blocks.
+- A team Rego rule runs apart from the built-in ones, so it cannot switch them off.
+- `.gitleaksignore` is not read, and a `gitleaks:allow` comment is itself a blocking finding.
+- Links in `.infra-reviewer/` stop the review, so it cannot read files from elsewhere.
+
+Inline skip comments of other linters, such as `#checkov:skip` and `# hadolint ignore`, still work.
+Review them like any other change.
 
 ## Run it on your machine
 
@@ -150,6 +315,7 @@ with `CODEOWNERS`.
 pip install "infra-reviewer[azure,aws] @ git+https://github.com/aekanun-phanphomma/infra-reviewer"
 infra-reviewer review .        # linters only, nothing leaves your machine
 infra-reviewer review . --ai   # also asks the model
+infra-reviewer review . --plan plan.json --environment prod --sarif out.sarif --json out.json
 infra-reviewer runbook alerts.yml --alert CheckoutErrorsHigh --depends-on payments
 ```
 
@@ -176,8 +342,14 @@ chain with `AWS_REGION`. Linters you have not installed are listed as "Not check
 ## How AI mistakes are contained
 
 - Each AI finding must quote a line that really exists in the file. Otherwise it is dropped.
+- A verifier may drop or soften the reviewers' findings, but never add one or raise its severity.
 - An answer that cannot be read fails the review. It does not pass it.
 - Answers are cached, so an unchanged file with unchanged prompts costs no tokens.
+- With `--changed-since`, a large file is sent as its changed lines with 20 lines around each change.
+  New files and files under 200 lines are sent whole. Real line numbers are kept.
+- A few related files are sent as context only: `values.yaml` for a Helm chart, Services next to a
+  Deployment or StatefulSet, `variables.tf` and `outputs.tf` next to a Terraform file.
+  They are redacted too, and a finding that quotes them, or a line that was not sent, is dropped.
 
 ## Limits
 
@@ -185,7 +357,8 @@ chain with `AWS_REGION`. Linters you have not installed are listed as "Not check
 - With AI on, file contents go to the provider you choose. Passwords and keys are redacted first, on a best-effort basis.
 - It comments on infrastructure cost choices but does not calculate cloud prices.
 - Pull requests from forks get no secrets or cloud identity, so the AI review fails there.
-- The Action needs a Linux runner with Docker and Helm, such as `ubuntu-latest`.
+- The Action needs a Linux runner with Docker, Helm and Go, such as `ubuntu-latest`. Pluto is built
+  with `go install` on each run, which adds time.
 
 ## Development
 

@@ -4,8 +4,9 @@ Set INFRA_REVIEWER_PROVIDER (openai, azure or aws) and, if needed, INFRA_REVIEWE
 Azure and AWS use the identity of the machine unless INFRA_REVIEWER_API_KEY is set.
 """
 import os
+import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 TIMEOUT = 120
 
@@ -28,14 +29,16 @@ class Model:
     send: Callable[[str, str], Answer]
     input_tokens: int = 0
     output_tokens: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def ask(self, system: str, user: str) -> str:
         try:
             answer = self.send(system, user)
         except Exception as error:  # each SDK and login library has its own errors
             raise ProviderError(f"{type(error).__name__}: {error}") from error
-        self.input_tokens += answer.input_tokens  # an answer we cannot use is still billed
-        self.output_tokens += answer.output_tokens
+        with self.lock:  # reviewers ask at the same time
+            self.input_tokens += answer.input_tokens  # an answer we cannot use is still billed
+            self.output_tokens += answer.output_tokens
         if answer.stopped:
             raise ProviderError(f"the model stopped early: {answer.stopped}")
         return answer.text

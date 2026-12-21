@@ -40,8 +40,10 @@ jobs:
         with:
           path: examples
           ai: "false"
+          plan: examples/plan.json
       - name: The broken examples must be blocked
         if: github.event_name == 'push'
-        run: test "$OUTCOME" = failure && grep -q "## Blocking" "$RUNNER_TEMP/review.md" && ! grep -qE "## (Not checked|Checks that failed)" "$RUNNER_TEMP/review.md"
+        run: test "$OUTCOME" = failure && grep -q "## Blocking" "$RUNNER_TEMP/review.md" && grep -q "aws_db_instance.orders" "$RUNNER_TEMP/review.md" && test -s "$SARIF" && ! grep -qE "## (Not checked|Checks that failed)" "$RUNNER_TEMP/review.md"
         env:
           OUTCOME: ${{ steps.bad.outcome }}
+          SARIF: ${{ steps.bad.outputs.sarif }}

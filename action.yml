@@ -29,7 +29,7 @@ inputs:
     description: Folder to review
     default: "."
   fail-on:
-    description: "Lowest linter severity that blocks: low, medium, high or never"
+    description: "Lowest linter severity that blocks: low, medium, high or never. critical always blocks"
     default: medium
   ai-fail-on:
     description: "Lowest AI severity that blocks: low, medium, high or never"
@@ -37,6 +37,19 @@ inputs:
   comment:
     description: "true = show the report as a comment on the pull request. Needs pull-requests: write"
     default: "true"
+  plan:
+    description: "Terraform plans from `terraform show -json plan.out`, one path per line"
+    default: ""
+  environment:
+    description: "Environment of everything reviewed, such as prod. Empty = use .infra-reviewer/config.yaml"
+    default: ""
+outputs:
+  sarif:
+    description: Path of the SARIF 2.1.0 report, for github/codeql-action/upload-sarif
+    value: ${{ steps.review.outputs.sarif }}
+  json:
+    description: Path of the JSON report
+    value: ${{ steps.review.outputs.json }}
 runs:
   using: composite
   steps:
@@ -75,8 +88,21 @@ runs:
         FAIL_ON: ${{ inputs.fail-on }}
         AI_FAIL_ON: ${{ inputs.ai-fail-on }}
         BASE_REF: ${{ github.base_ref }}
+        PLANS: ${{ inputs.plan }}
+        ENVIRONMENT: ${{ inputs.environment }}
       run: |
         args=(--require-tools --fail-on "$FAIL_ON" --ai-fail-on "$AI_FAIL_ON")
+        # One name per reviewed path, so two uses in one job do not share or reuse a report
+        name="infra-reviewer-$(printf '%s' "$REVIEW_PATH" | sha256sum | cut -c1-12)"
+        sarif="$RUNNER_TEMP/$name.sarif" json="$RUNNER_TEMP/$name.json"
+        rm -f "$sarif" "$json"
+        echo "sarif=$sarif" >> "$GITHUB_OUTPUT"
+        echo "json=$json" >> "$GITHUB_OUTPUT"
+        args+=(--json "$json" --sarif "$sarif")
+        while IFS= read -r plan; do
+          if [ -n "$plan" ]; then args+=(--plan "$plan"); fi
+        done <<< "$PLANS"
+        if [ -n "$ENVIRONMENT" ]; then args+=(--environment "$ENVIRONMENT"); fi
         if [ -n "$REGION" ]; then export AWS_REGION="$REGION"; fi
         if [ "$AI" != "false" ]; then
           args+=(--ai --max-tokens "$MAX_TOKENS" --cache-dir "$RUNNER_TEMP/infra-reviewer/cache")
