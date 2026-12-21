@@ -1,6 +1,6 @@
 # Infra Reviewer — Product design (enterprise target)
 
-Status: proposal, 2026-12-21. Not yet agreed. Phases at the end; `docs/STATUS.md` tracks what is built.
+Status: 2026-12-21. Phases 1–4 are built (branch `claude/quality-gate-phase-1-2`). Phases at the end; `docs/STATUS.md` tracks what is built.
 
 ## 1. Goal
 
@@ -33,7 +33,7 @@ The design is driven by these failure classes, not by file types.
 | E11 | Drift / out-of-band change | console change overwritten by apply | No |
 | E12 | Observability gap | new service with no alert, alert with no runbook | Partly (runbook command) |
 
-## 3. Gaps in the current code
+## 3. Gaps found on 2026-12-21 (Phase 1–4 closed all but plan summary for the AI)
 
 | Area | Now | Needed |
 |---|---|---|
@@ -193,15 +193,19 @@ ai:
 
 ## 9. Phases
 
-| Phase | Scope | Why first |
+Agreed order on 2026-12-21: GitHub features first, other CI platforms last.
+
+| Phase | Scope | Status |
 |---|---|---|
-| 1 | Finding fingerprint + `critical` + suppressions with expiry; SARIF + JSON output; Gitleaks | Foundation for tuning; cheap; enterprise asks for SARIF first |
-| 2 | Terraform plan analysis (destroy / replace / counts) + environment map | Biggest human-error class (E1, E2) |
-| 3 | Diff-aware AI context + related files | Better findings, fewer tokens (E10) |
-| 4 | Policy pack (Conftest / Rego) + K8s deprecations + Helm render | Org rules, upgrades (E3, E5, E8) |
-| 5 | GitLab / Azure Pipelines / Jenkins via container image; inline comments | Reach beyond GitHub |
-| 6 | Cost delta (Infracost), rollout safety, image scan, observability check | "Senior engineer" depth |
-| 7 | Drift report, learning loop, dashboard | Operations at scale |
+| 1 | Fingerprint + `critical` + suppressions with expiry; SARIF + JSON; Gitleaks | Built |
+| 2 | Terraform plan analysis (destroy / replace / counts) + environment map | Built (plan summary for the AI: not yet) |
+| 3 | Diff-aware AI context + related files | Built |
+| 4 | Policy pack (Conftest / Rego) + K8s deprecations (Pluto) + Helm render | Built |
+| 5 | **AI prompt quality**: see §11 | Next |
+| 6 | **GitHub depth**: inline review comments, SARIF upload switch in the Action, drift report as a scheduled workflow that opens an issue, cost delta (Infracost) in the PR comment, AI fix as a GitHub suggestion block | Planned |
+| 7 | Rollout safety, image scan, observability check, IAM least privilege, risk score per PR | Planned |
+| 8 | Learning loop (dismissed findings → tuning), audit log, dashboard | Planned |
+| 9 | GitLab / Azure Pipelines / Jenkins via container image | Last |
 
 ## 10. References (to verify details before building)
 
@@ -212,3 +216,20 @@ ai:
 - Pluto: https://github.com/FairwindsOps/pluto · kube-no-trouble: https://github.com/doitintl/kube-no-trouble
 - Infracost: https://www.infracost.io/docs/
 - Kubernetes deprecated API guide: https://kubernetes.io/docs/reference/using-api/deprecation-guide/
+
+## 11. AI prompt quality (Phase 5 plan)
+
+Prompts only matter for the AI review; destroys, secrets and policies are deterministic.
+Review of `src/infra_reviewer/prompts/` on 2026-12-21 (112 lines in total):
+
+| # | Gap | Change |
+|---|---|---|
+| P1 | The AI is not told what deterministic checks already cover | "Already covered, do not repeat" list in `_base.md` |
+| P2 | 4–6 checks per kind | Deeper checklists, e.g. Terraform `count`→`for_each`, missing `moved`, `prevent_destroy`, `ignore_changes`; K8s `securityContext`, PDB vs replicas, HPA vs `replicas`, graceful shutdown; Actions script injection via `${{ github.event.* }}` |
+| P3 | No "do not report" list | Style, naming, comments, anything not visible |
+| P4 | Environment not in the prompt | Send it in the user message; prod raises severity |
+| P5 | No examples | 2–3 good findings per kind |
+| P6 | Vague `fix` | Ask for the exact HCL / YAML to change |
+| P7 | No way to measure | Golden set of files with known problems; script reports recall and precision per prompt and model |
+
+Build P7 with the prompt changes, so every change is measured, not guessed.
