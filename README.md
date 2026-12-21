@@ -26,10 +26,12 @@ Files are recognised by name and content. You do not have to move anything.
 flowchart TD
     files["Files changed in the pull request"] --> classify["Recognise each file"]
     classify --> linters["Run the linters for that kind"]
-    linters --> ai["AI review: secrets redacted first,<br/>findings without a real line dropped"]
-    prompts["Prompts in .md files,<br/>tunable by your team"] --> ai
-    ai <--> model["OpenAI, Azure OpenAI<br/>or Claude on Amazon Bedrock"]
-    ai --> report["Decision, and a comment<br/>on the pull request"]
+    linters --> reviewers["AI reviewers in parallel:<br/>security, reliability, cost<br/>(+ standards from your knowledge files)"]
+    prompts["Prompts and knowledge in .md files,<br/>tunable by your team"] --> reviewers
+    reviewers --> merge["Orchestrator: one finding per line,<br/>findings without a real line dropped"]
+    merge --> verify["Verifier: may drop or soften,<br/>never add or raise"]
+    reviewers <--> model["OpenAI, Azure OpenAI<br/>or Claude on Amazon Bedrock"]
+    verify --> report["Decision, and a comment<br/>on the pull request"]
     report --> pass["0: passed"]
     report --> block["1: blocked"]
     report --> incomplete["2: not completed,<br/>never counted as a pass"]
@@ -170,6 +172,10 @@ Every report ends with the tokens used. Set `price` to your provider's current r
 no more files are sent, and the review fails and lists the files it skipped. Input is
 estimated before sending, so a run can end slightly over. Unchanged files come from the cache and cost nothing.
 
+Each file is read by every AI reviewer, then checked once more by the verifier when there are
+findings. With the default three reviewers, expect about 3 to 4 times the tokens of a single pass.
+To spend less, list fewer reviewers or turn the verifier off (see below).
+
 ## Tune it for your team
 
 Add files to `.infra-reviewer/prompts/` in the reviewed folder:
@@ -179,6 +185,46 @@ Add files to `.infra-reviewer/prompts/` in the reviewed folder:
 | `_context.md` | Added to every prompt. Describe your environment, budget and rules here |
 | `terraform.md`, `helm.md`, ... | Replaces the [built-in prompt](src/infra_reviewer/prompts) for that kind |
 | `_base.md` | Replaces the general instructions |
+| `reviewers/security.md`, `reviewers/reliability.md`, ... | Replaces a reviewer's focus. Add `reviewers/<name>.md` to create your own reviewer |
+| `_verify.md` | Replaces the verifier's instructions |
+
+The answer format (`_output.md`) is not tunable, because the checks that drop invented findings depend on it.
+
+### AI reviewers and the verifier
+
+Each file goes to several reviewers at the same time, each with one focus:
+
+| Reviewer | Looks for |
+|---|---|
+| `security` | Who can reach, read, change or delete it; secrets; encryption; least privilege |
+| `reliability` | Outages and data loss: single points of failure, unsafe rollouts, missing health checks, backups |
+| `cost` | Waste and spend that can grow without limit |
+| `standards` | Your team's rules from `.infra-reviewer/knowledge/`. Runs only when that folder has files |
+| `general` | All of the above in one pass. Use it alone to save tokens |
+
+Their findings are merged with no model: one finding per line, the most severe one, labelled with
+every reviewer that flagged that line. A verifier then reads the merged list. It may keep a finding,
+drop it or lower its severity. It cannot add one or raise one, and a finding it does not list is
+dropped. If a reviewer or the verifier fails, the findings so far are still shown and the review is
+marked not completed.
+
+Each reviewer also sees the file's environment, a summary of any Terraform plan, and what the
+linters already reported, so it does not repeat them.
+
+Choose reviewers in `.infra-reviewer/config.yaml`:
+
+```yaml
+ai:
+  reviewers: [security, reliability]   # default: security, reliability, cost
+  verify: true                         # default: true
+```
+
+### Team knowledge: naming, tagging and other standards
+
+Put short `.md` files in `.infra-reviewer/knowledge/`, for example `naming.md` and `tagging.md`.
+When the folder has files, the `standards` reviewer checks each file against them, and only against
+them. The other reviewers do not see them. Start from the [templates](docs/knowledge-template).
+Keep them short: the folder is limited to 30,000 characters, and links are refused.
 
 ### Policies
 
@@ -296,6 +342,7 @@ chain with `AWS_REGION`. Linters you have not installed are listed as "Not check
 ## How AI mistakes are contained
 
 - Each AI finding must quote a line that really exists in the file. Otherwise it is dropped.
+- A verifier may drop or soften the reviewers' findings, but never add one or raise its severity.
 - An answer that cannot be read fails the review. It does not pass it.
 - Answers are cached, so an unchanged file with unchanged prompts costs no tokens.
 - With `--changed-since`, a large file is sent as its changed lines with 20 lines around each change.

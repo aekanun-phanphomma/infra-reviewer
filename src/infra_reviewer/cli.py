@@ -113,7 +113,9 @@ def review_command(args) -> int:
         review.plans.append(summary)
     run_tools(review, root)
     if model:
-        run_ai(review, root, model, args.max_tokens, args.cache_dir, args.changed_since)
+        run_ai(review, root, model, args.max_tokens, args.cache_dir, args.changed_since,
+               environment_of=lambda name: args.environment or config.environment(name),
+               reviewers=config.reviewers, verify=config.verify)
     review.findings = [
         _anchor(f if f.environment else dataclasses.replace(
             f, environment=args.environment or config.environment(f.file)), root)

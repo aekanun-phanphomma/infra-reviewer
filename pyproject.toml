@@ -21,4 +21,4 @@ dev = ["infra-reviewer[azure,aws]", "pytest>=8"]
 infra-reviewer = "infra_reviewer.cli:main"
 
 [tool.setuptools.package-data]
-infra_reviewer = ["prompts/*.md", "policies/*.rego"]
+infra_reviewer = ["prompts/*.md", "prompts/reviewers/*.md", "policies/*.rego"]

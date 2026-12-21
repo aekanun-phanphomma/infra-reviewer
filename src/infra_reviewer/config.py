@@ -18,6 +18,8 @@ class Config:
     environments: dict[str, list[str]] = field(default_factory=dict)  # name -> path globs
     gate: dict[str, dict] = field(default_factory=dict)  # environment -> overrides
     stateful_types: list[str] = field(default_factory=list)  # extra regexes for plan.py
+    reviewers: tuple[str, ...] | None = None  # AI reviewers; None = the built-in set
+    verify: bool | None = None  # the AI verifier pass; None = on
     kubernetes_version: str = ""  # target cluster for deprecation checks, such as "v1.33"
 
     def environment(self, path: str) -> str:
@@ -58,7 +60,7 @@ def load_config(root: Path) -> Config:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         _fail("must be a mapping")
-    unknown = set(data) - {"environments", "gate", "stateful_types", "kubernetes"}
+    unknown = set(data) - {"environments", "gate", "stateful_types", "kubernetes", "ai"}
     if unknown:
         _fail(f"unknown setting {', '.join(sorted(unknown))}")
     envs = data.get("environments") or {}
@@ -95,4 +97,16 @@ def load_config(root: Path) -> Config:
         _fail('kubernetes.target_version must be a quoted version such as "1.33"')
     if version and not version.startswith("v"):
         version = f"v{version}"
-    return Config({str(k): v for k, v in envs.items()}, gate, types, version)
+    ai = data.get("ai") or {}
+    if not isinstance(ai, dict) or set(ai) - {"reviewers", "verify"}:
+        _fail("ai may only set reviewers and verify")
+    reviewers = ai.get("reviewers")
+    if reviewers is not None and not (
+            isinstance(reviewers, list) and reviewers
+            and all(isinstance(r, str) and re.fullmatch(r"[a-z][a-z0-9-]*", r) for r in reviewers)):
+        _fail("ai.reviewers must be a list of names such as security, reliability, cost")
+    if "verify" in ai and not isinstance(ai["verify"], bool):
+        _fail("ai.verify must be true or false")
+    return Config(environments={str(k): v for k, v in envs.items()}, gate=gate, stateful_types=types,
+                  kubernetes_version=version, reviewers=tuple(reviewers) if reviewers else None,
+                  verify=ai.get("verify"))
