@@ -6,6 +6,7 @@ import sys
 from importlib import resources
 from pathlib import Path
 
+from .context import Context, build_context
 from .models import AI_SEVERITIES, Finding, Review
 from .providers import Model, ProviderError
 
@@ -60,15 +61,20 @@ def build_system_prompt(kind: str, root: Path) -> str:
     return "\n\n".join(parts)
 
 
-def parse_findings(answer: str, file: str, text: str) -> tuple[list[Finding], int]:
-    """Return findings whose evidence is really in the file, and how many were dropped."""
+def parse_findings(answer: str, file: str, text: str,
+                   shown: set[int] | None = None) -> tuple[list[Finding], int]:
+    """Return findings whose evidence is really in the file, and how many were dropped.
+
+    With `shown`, the quoted line must also be one of the lines the model was sent.
+    """
     fenced = re.fullmatch(r"\s*```[\w-]*\n(.*)\n```\s*", answer, re.DOTALL)
     items = json.loads(fenced.group(1) if fenced else answer)["findings"]
     lines = [line.strip() for line in text.splitlines()]
     findings, dropped = [], 0
     for item in items:
         evidence = str(item.get("evidence", "")).strip()
-        matches = [n for n, line in enumerate(lines, 1) if evidence and evidence == line]
+        matches = [n for n, line in enumerate(lines, 1)
+                   if evidence and evidence == line and (shown is None or n in shown)]
         if not matches or item.get("severity") not in AI_SEVERITIES or not item.get("problem"):
             dropped += 1
             continue
@@ -85,18 +91,39 @@ def _cache_file(folder: Path, model: Model, system: str, user: str) -> Path:
     return folder / f"{hashlib.sha256(key.encode()).hexdigest()}.json"
 
 
-def run_ai(review: Review, root: Path, model: Model, budget: int, cache: Path | None = None) -> None:
-    """Review each file. Stop asking once `budget` tokens would be passed (0 = no limit)."""
+def _ranges(changed: list[tuple[int, int]]) -> str:
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in changed)
+
+
+def user_message(name: str, context: Context) -> str:
+    """The reviewed file first, then related files. Secrets in all of them are redacted."""
+    parts = [f"File: {name}"]
+    if context.changed:
+        parts.append(f"Changed lines: {_ranges(context.changed)}")
+    parts.append(context.text)
+    for other, body in context.related:
+        lines = redact(body).splitlines()
+        numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(lines, 1))
+        parts.append(f"Related file, context only: {other}\n\n{numbered}")
+    return "\n\n".join(parts)
+
+
+def run_ai(review: Review, root: Path, model: Model, budget: int, cache: Path | None = None,
+           base: str | None = None) -> None:
+    """Review each file. Stop asking once `budget` tokens would be passed (0 = no limit).
+
+    With `base` (a git ref), large files are sent as their changes since `base` plus related files.
+    """
     for path, kind in review.files.items():
         if kind == "broken-yaml":
             continue
         name = path.relative_to(root).as_posix()
         text = redact(path.read_text(encoding="utf-8", errors="replace"))
-        if len(text) > MAX_CHARS:
-            review.errors.append(f"ai: {name} is too large to review ({len(text)} characters)")
+        context = build_context(root, path, kind, text, base)
+        if len(context.text) > MAX_CHARS:
+            review.errors.append(f"ai: {name} is too large to review ({len(context.text)} characters)")
             continue
-        numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(text.splitlines(), 1))
-        system, user = build_system_prompt(kind, root), f"File: {name}\n\n{numbered}"
+        system, user = build_system_prompt(kind, root), user_message(name, context)
         saved = _cache_file(cache, model, system, user) if cache else None
         hit = saved and saved.is_file()
         needed = model.input_tokens + model.output_tokens + len(system + user) // 4  # ~4 chars a token
@@ -105,7 +132,7 @@ def run_ai(review: Review, root: Path, model: Model, budget: int, cache: Path | 
             continue
         try:
             answer = saved.read_text(encoding="utf-8") if hit else model.ask(system, user)
-            findings, dropped = parse_findings(answer, name, text)
+            findings, dropped = parse_findings(answer, name, text, context.shown)
             if hit:
                 review.reused += 1
             elif saved:

@@ -81,7 +81,7 @@ def review_command(args) -> int:
         review.plans.append(summary)
     run_tools(review, root)
     if model:
-        run_ai(review, root, model, args.max_tokens, args.cache_dir)
+        run_ai(review, root, model, args.max_tokens, args.cache_dir, args.changed_since)
     review.findings = [
         f if f.environment else dataclasses.replace(
             f, environment=args.environment or config.environment(f.file))

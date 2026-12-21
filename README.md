@@ -246,6 +246,11 @@ chain with `AWS_REGION`. Linters you have not installed are listed as "Not check
 - Each AI finding must quote a line that really exists in the file. Otherwise it is dropped.
 - An answer that cannot be read fails the review. It does not pass it.
 - Answers are cached, so an unchanged file with unchanged prompts costs no tokens.
+- With `--changed-since`, a large file is sent as its changed lines with 20 lines around each change.
+  New files and files under 200 lines are sent whole. Real line numbers are kept.
+- A few related files are sent as context only: `values.yaml` for a Helm chart, Services next to a
+  Deployment or StatefulSet, `variables.tf` and `outputs.tf` next to a Terraform file.
+  They are redacted too, and a finding that quotes them, or a line that was not sent, is dropped.
 
 ## Limits
 
