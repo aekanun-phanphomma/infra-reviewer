@@ -18,6 +18,7 @@ class Config:
     environments: dict[str, list[str]] = field(default_factory=dict)  # name -> path globs
     gate: dict[str, dict] = field(default_factory=dict)  # environment -> overrides
     stateful_types: list[str] = field(default_factory=list)  # extra regexes for plan.py
+    kubernetes_version: str = ""  # target cluster for deprecation checks, such as "v1.33"
 
     def environment(self, path: str) -> str:
         """The first environment whose glob matches, or "" for none."""
@@ -38,7 +39,7 @@ def load_config(root: Path) -> Config:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         _fail("must be a mapping")
-    unknown = set(data) - {"environments", "gate", "stateful_types"}
+    unknown = set(data) - {"environments", "gate", "stateful_types", "kubernetes"}
     if unknown:
         _fail(f"unknown setting {', '.join(sorted(unknown))}")
     envs = data.get("environments") or {}
@@ -66,4 +67,12 @@ def load_config(root: Path) -> Config:
             re.compile(pattern)
         except re.error as error:
             _fail(f"stateful_types: {pattern!r}: {error}")
-    return Config({str(k): v for k, v in envs.items()}, gate, types)
+    kubernetes = data.get("kubernetes") or {}
+    if not isinstance(kubernetes, dict) or set(kubernetes) - {"target_version"}:
+        _fail("kubernetes may only set target_version")
+    version = kubernetes.get("target_version", "")
+    if version and not (isinstance(version, str) and re.fullmatch(r"v?\d+\.\d+(\.\d+)?", version)):
+        _fail('kubernetes.target_version must be a quoted version such as "1.33"')
+    if version and not version.startswith("v"):
+        version = f"v{version}"
+    return Config({str(k): v for k, v in envs.items()}, gate, types, version)

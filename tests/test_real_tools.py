@@ -18,6 +18,7 @@ BAD = {
     "promtool": "alerts.yml",
     "helm": "chart/Chart.yaml",
     "checkov": "main.tf",
+    "conftest": "main.tf",
 }
 GOOD = {
     "ansible-lint": ("playbook.yml", """---
@@ -48,6 +49,18 @@ jobs:
 """),
     "helm": ("Chart.yaml", "apiVersion: v2\nname: web\nversion: 1.0.0\nicon: https://example.com/i.png\n"),
     "checkov": ("main.tf", 'variable "name" {\n  type = string\n}\n'),
+    "conftest": ("pod.yaml", """apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+spec:
+  containers:
+    - name: web
+      image: nginx:1.29
+      resources:
+        limits: {memory: 128Mi}
+"""),
+    "pluto": ("cm.yaml", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n"),
 }
 
 
@@ -92,3 +105,64 @@ def test_gitleaks_finds_a_secret_and_passes_clean_text(tmp_path):
     findings = tools.gitleaks({leaky: "other", clean: "other"}, tmp_path.resolve())
     assert [(f.file, f.line, f.severity) for f in findings] == [("settings.env", 2, "critical")]
     assert key not in findings[0].problem
+
+
+OLD_API = "apiVersion: autoscaling/v2beta2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: web\n"
+
+
+def test_conftest_finds_each_built_in_kubernetes_rule(tmp_path):
+    need("conftest")
+    file = tmp_path / "pod.yaml"
+    file.write_text("""apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+spec:
+  hostNetwork: true
+  containers:
+    - name: web
+      image: nginx:latest
+      securityContext: {privileged: true}
+""")
+    found = tools.conftest({file: "kubernetes"}, tmp_path.resolve())
+    assert {(f.rule, f.severity) for f in found} == {
+        ("IR_K8S_001", "medium"), ("IR_K8S_002", "medium"), ("IR_K8S_003", "high"), ("IR_K8S_004", "high")}
+
+
+def test_conftest_finds_a_public_bucket_and_runs_team_rules(tmp_path):
+    need("conftest")
+    file = tmp_path / "s3.tf"
+    file.write_text("""resource "aws_s3_bucket_public_access_block" "logs" {
+  bucket              = "logs"
+  block_public_policy = false
+}
+""")
+    team = tmp_path / ".infra-reviewer/policies"
+    team.mkdir(parents=True)
+    (team / "owner.rego").write_text(
+        'package team\n\nwarn contains "ACME_001: say who owns it" if not input.resource.owner\n')
+    found = tools.conftest({file: "terraform"}, tmp_path.resolve())
+    assert {(f.rule, f.severity) for f in found} == {("IR_TF_001", "high"), ("ACME_001", "medium")}
+
+
+def test_pluto_uses_the_target_version(tmp_path):
+    need("pluto")
+    file = tmp_path / "hpa.yaml"
+    file.write_text(OLD_API)
+    (tmp_path / ".infra-reviewer").mkdir()
+    config = tmp_path / ".infra-reviewer/config.yaml"
+    config.write_text('kubernetes:\n  target_version: "1.24"\n')
+    assert [f.severity for f in tools.pluto({file: "kubernetes"}, tmp_path)] == ["medium"]
+    config.write_text('kubernetes:\n  target_version: "1.33"\n')
+    assert [f.severity for f in tools.pluto({file: "kubernetes"}, tmp_path)] == ["high"]
+
+
+def test_pluto_checks_rendered_helm_templates(tmp_path):
+    need("pluto")
+    need("helm")
+    (tmp_path / "Chart.yaml").write_text("apiVersion: v2\nname: web\nversion: 1.0.0\n")
+    (tmp_path / "templates").mkdir()
+    template = tmp_path / "templates/hpa.yaml"
+    template.write_text(OLD_API.replace("name: web", "name: {{ .Release.Name }}"))
+    found = tools.pluto({template: "helm"}, tmp_path.resolve())
+    assert [(f.file, f.rule) for f in found] == [("Chart.yaml", "autoscaling/v2beta2")]
