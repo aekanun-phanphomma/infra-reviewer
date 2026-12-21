@@ -1,6 +1,6 @@
 # Infra Reviewer — Product design (enterprise target)
 
-Status: 2026-12-21. Phases 1–4 are built (branch `claude/quality-gate-phase-1-2`). Phases at the end; `docs/STATUS.md` tracks what is built.
+Status: 2026-12-21. Phases 1–4 and most of 5 (reviewers, orchestrator, knowledge folder) are built (branch `claude/quality-gate-phase-1-2`). Phases at the end; `docs/STATUS.md` tracks what is built.
 
 ## 1. Goal
 
@@ -33,7 +33,7 @@ The design is driven by these failure classes, not by file types.
 | E11 | Drift / out-of-band change | console change overwritten by apply | No |
 | E12 | Observability gap | new service with no alert, alert with no runbook | Partly (runbook command) |
 
-## 3. Gaps found on 2026-12-21 (Phase 1–4 closed all but plan summary for the AI)
+## 3. Gaps found on 2026-12-21 (Phases 1–5 closed context, Terraform, severity, identity, tuning, policy; metrics open)
 
 | Area | Now | Needed |
 |---|---|---|
@@ -198,10 +198,10 @@ Agreed order on 2026-12-21: GitHub features first, other CI platforms last.
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Fingerprint + `critical` + suppressions with expiry; SARIF + JSON; Gitleaks | Built |
-| 2 | Terraform plan analysis (destroy / replace / counts) + environment map | Built (plan summary for the AI: not yet) |
+| 2 | Terraform plan analysis (destroy / replace / counts) + environment map | Built (plan summary now sent to the AI) |
 | 3 | Diff-aware AI context + related files | Built |
 | 4 | Policy pack (Conftest / Rego) + K8s deprecations (Pluto) + Helm render | Built |
-| 5 | **AI prompt quality**: see §11 | Next |
+| 5 | **AI prompt quality**: see §11 | Built except P7 eval set and model per kind |
 | 6 | **GitHub depth**: inline review comments, SARIF upload switch in the Action, drift report as a scheduled workflow that opens an issue, cost delta (Infracost) in the PR comment, AI fix as a GitHub suggestion block | Planned |
 | 7 | Rollout safety, image scan, observability check, IAM least privilege, risk score per PR | Planned |
 | 8 | Learning loop (dismissed findings → tuning), audit log, dashboard | Planned |
@@ -233,3 +233,20 @@ Review of `src/infra_reviewer/prompts/` on 2026-12-21 (112 lines in total):
 | P7 | No way to measure | Golden set of files with known problems; script reports recall and precision per prompt and model |
 
 Build P7 with the prompt changes, so every change is measured, not guessed.
+
+Progress on 2026-12-21 (commit cd814fb): P1, P2, P3, P4, P6 done; P5 has one shared example in
+`_output.md`, not per kind; P7 not started.
+
+Also built, beyond P1–P7:
+
+- **Reviewers**: `security`, `reliability`, `cost` read each file in parallel, each with one lens
+  (`prompts/reviewers/*.md`). `general` does all three in one pass. Teams can add their own reviewer.
+- **Orchestrator**: a merge with no model (one finding per line, highest severity, every reviewer's
+  label), then a verifier (`_verify.md`) that may keep, drop or lower, never add or raise.
+- **Team knowledge**: `.infra-reviewer/knowledge/*.md` (naming, tagging, incident lessons) goes only to
+  a `standards` reviewer. Templates in `docs/knowledge-template/`.
+- **Context**: the user message carries the environment, the Terraform plan summary and what the
+  linters already reported.
+- Config: `ai: {reviewers: [...], verify: bool}`. Cost is about 3–4× one pass with the defaults.
+
+Still open: P7 golden eval set, a model per kind or per reviewer, real-model trial of cost and false positives.
