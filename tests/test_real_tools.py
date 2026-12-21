@@ -79,3 +79,16 @@ def test_correct_file_passes(tool, tmp_path):
         (tmp_path / "values.yaml").write_text("name: web\n")
         (tmp_path / "templates").mkdir()
     assert tools.TOOLS[tool][0]({file: classify(file)}, tmp_path.resolve()) == []
+
+
+def test_gitleaks_finds_a_secret_and_passes_clean_text(tmp_path):
+    need("gitleaks")
+    # Built at run time, so no secret-looking text is committed to this repository
+    key = "q8Zr3xV0" + "pL9mT2wK" + "7sB4nH6y" + "J1cF5dGe"
+    leaky = tmp_path / "settings.env"
+    leaky.write_text(f'name = "web"\napi_key = "{key}"\n')
+    clean = tmp_path / "clean.env"
+    clean.write_text('name = "web"\n')
+    findings = tools.gitleaks({leaky: "other", clean: "other"}, tmp_path.resolve())
+    assert [(f.file, f.line, f.severity) for f in findings] == [("settings.env", 2, "critical")]
+    assert key not in findings[0].problem

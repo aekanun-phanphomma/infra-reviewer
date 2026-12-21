@@ -15,6 +15,8 @@ missing rollback. Think of it as a unit test for your Terraform, pipelines and m
 | Kubernetes | kubeconform, Checkov | yes |
 | Helm | `helm lint`, Checkov | yes |
 | Prometheus alerts | promtool | yes |
+| Terraform plans (`terraform show -json`) | destroy and replace check | no |
+| Every file, any kind | gitleaks (secrets) | no |
 
 Files are recognised by name and content. You do not have to move anything.
 
@@ -104,10 +106,33 @@ what to fix without opening the logs. It is also in the job summary. The comment
 `pull-requests: write`; without it, as on pull requests from forks, the job logs a warning and the
 check still passes or blocks as usual. Turn the comment off with `comment: "false"`.
 
+### Terraform plans: what will be destroyed
+
+Files show what changed. The plan shows what will happen. Give the Action the plan as JSON:
+
+```yaml
+      - run: terraform plan -out plan.out && terraform show -json plan.out > plan.json
+      - uses: aekanun-phanphomma/infra-reviewer@main
+        with:
+          plan: plan.json
+```
+
+Every resource that will be destroyed or replaced is listed, with the field that forces a replacement.
+For types that hold data or identity, such as databases, buckets, keys, DNS zones and resource groups,
+it is `critical`. Only addresses and attribute names reach the report, never values.
+Add your own types with `stateful_types` in the config below.
+
+### Results in GitHub code scanning
+
+Every run writes SARIF 2.1.0 and JSON. To see findings in the Security tab, add
+`security-events: write` and upload the file named by the `sarif` output with
+`github/codeql-action/upload-sarif` (pin it by commit SHA).
+
 ### What blocks a merge
 
-Linter findings from `medium` up and AI findings from `high` up. Change this with `fail-on` and
-`ai-fail-on` (`low`, `medium`, `high`, `never`). A good way to start is `ai-fail-on: never`:
+Linter, plan and secret findings from `medium` up and AI findings from `high` up. Change this with `fail-on` and
+`ai-fail-on` (`low`, `medium`, `high`, `critical`, `never`). Only checks that cannot be talked
+round give `critical`: secrets and data-holding resources about to be destroyed. The AI can say `high` at most. A good way to start is `ai-fail-on: never`:
 the team sees the AI comments for a while before they can block anyone.
 
 | Exit code | Meaning |
@@ -141,8 +166,50 @@ Add files to `.infra-reviewer/prompts/` in the reviewed folder:
 
 The linters keep reading their own files, such as `.checkov.yaml`, `.ansible-lint` and `.hadolint.yaml`.
 
-A pull request can edit these files and so weaken its own review. Protect them, and the workflow,
-with `CODEOWNERS`.
+### Environments: stricter rules for prod
+
+`.infra-reviewer/config.yaml` names your environments by path and sets the gate for each.
+A setting that is wrong or unknown stops the review, so a typo cannot quietly weaken it.
+
+```yaml
+environments:
+  prod: ["envs/prod/*", "clusters/prod/*"]
+  dev: ["envs/dev/*"]
+gate:
+  prod:
+    fail_on: low        # every linter finding blocks in prod
+    ai_fail_on: medium
+    max_changes: 20     # a plan that changes more resources is blocked
+stateful_types:         # extra regular expressions, matched to the whole resource type
+  - "aws_memorydb_cluster"
+```
+
+Environments without a `gate` entry use `fail-on` and `ai-fail-on`. With `environment: prod` in the
+Action, everything counts as prod.
+
+### Accept a finding, with a reason and an end date
+
+When a finding is a known and accepted risk, add it to `.infra-reviewer/suppressions.yaml`:
+
+```yaml
+- rule: CKV_AWS_18            # by rule, for files that match path
+  path: "envs/sandbox/*"
+  reason: Sandbox buckets are deleted every night
+  owner: platform-team
+  expires: 2027-03-31
+- fingerprint: 3f9c0a1b2c3d4e5f   # one exact finding, from the JSON or SARIF report
+  reason: Database is being moved to Aurora, data copied, see CHG-1234
+  owner: dba-team
+  expires: 2027-01-15
+```
+
+Every entry needs `reason`, `owner` and `expires`. After that date the finding blocks again.
+Accepted and expired entries are listed in every report, so nothing is hidden.
+A `critical` finding can only be accepted by its fingerprint, never by a rule.
+The fingerprint stays the same when lines move, and changes when the problem changes.
+
+A pull request can edit these files and so weaken its own review. Protect `.infra-reviewer/`, and the
+workflow, with `CODEOWNERS`.
 
 ## Run it on your machine
 
@@ -150,6 +217,7 @@ with `CODEOWNERS`.
 pip install "infra-reviewer[azure,aws] @ git+https://github.com/aekanun-phanphomma/infra-reviewer"
 infra-reviewer review .        # linters only, nothing leaves your machine
 infra-reviewer review . --ai   # also asks the model
+infra-reviewer review . --plan plan.json --environment prod --sarif out.sarif --json out.json
 infra-reviewer runbook alerts.yml --alert CheckoutErrorsHigh --depends-on payments
 ```
 
