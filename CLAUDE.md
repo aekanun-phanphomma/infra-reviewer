@@ -3,6 +3,7 @@
 Merge gate for infrastructure code: real linters decide pass/fail, then an LLM adds
 judgement calls. Ships as a CLI (`infra-reviewer`) and a composite GitHub Action (`action.yml`).
 User-facing docs: `README.md`. Progress and next steps: `docs/STATUS.md`.
+Target product design and phases: `docs/DESIGN.md` (read only the section the task needs).
 
 ## Start of session (keep it cheap)
 1. Read `docs/STATUS.md` — what is done, what is next. Do not re-read the whole repo.

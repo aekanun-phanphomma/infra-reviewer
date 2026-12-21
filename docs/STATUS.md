@@ -11,14 +11,16 @@ Last updated: 2026-12-21
 | 2026-12-20 | d8c8060 | Token budget per run, usage and cost summary |
 | 2026-12-20 | 4e198ad | Flow diagram in README |
 | 2026-12-20 | 7f63884 | Result posted as one PR comment, updated on every push |
-| 2026-12-21 | — | Added `CLAUDE.md` and this file for faster session starts |
+| 2026-12-21 | 8c024a0 | Added `CLAUDE.md` and this file for faster session starts |
+| 2026-12-21 | — | Product design proposal: `docs/DESIGN.md` |
 
 State on 2026-12-21: `pytest` → 62 passed, 14 skipped (linters not installed locally).
 
-## Next (ideas, not yet agreed)
-- [ ] Run the full suite with linters installed (`install-tools.sh`, `REQUIRE_TOOLS=1`)
-- [ ] First release: tag `v0.1.0`, README examples pin a tag/SHA instead of `@main`
-- [ ] New file kinds: Bicep, CloudFormation, Kustomize
+## Next (from docs/DESIGN.md §9, not yet agreed)
+- [ ] Phase 1: finding fingerprint, `critical` severity, suppressions with expiry, SARIF + JSON output, Gitleaks
+- [ ] Phase 2: Terraform plan analysis (destroy / replace / counts) + environment map
+- [ ] Phase 3: diff-aware AI context + related files
+- [ ] Housekeeping: run full suite with linters (`REQUIRE_TOOLS=1`), tag `v0.1.0`
 
 ## Open questions / notes
 - Claude GitHub App is not installed on this repo, so cloud sessions cannot push yet.
